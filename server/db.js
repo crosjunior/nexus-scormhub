@@ -44,6 +44,16 @@ function verifyPassword(pw, stored) {
 let seeded = null;
 function ensureSeed() {
   if (!seeded) seeded = (async () => {
+    const c = await pool.connect();
+    try {
+      await c.query('SELECT pg_advisory_lock(842001)'); // evita seed duplicado com várias instâncias
+      await seed();
+    } finally { await c.query('SELECT pg_advisory_unlock(842001)').catch(() => {}); c.release(); }
+  })().catch((e) => { seeded = null; throw e; });
+  return seeded;
+}
+async function seed() {
+  {
     if (!(await db.prepare('SELECT COUNT(*) c FROM scorm_users').get()).c) {
       const email = process.env.ADMIN_EMAIL || 'admin@scormhub.local';
       const pw = process.env.ADMIN_PASSWORD || 'admin123';
@@ -52,8 +62,7 @@ function ensureSeed() {
     if (!(await db.prepare('SELECT COUNT(*) c FROM scorm_apps').get()).c) {
       await db.prepare('INSERT INTO scorm_apps (id,name,secret) VALUES (?,?,?)').run(appKey(), 'Aplicação Padrão', crypto.randomBytes(20).toString('hex'));
     }
-  })().catch((e) => { seeded = null; throw e; });
-  return seeded;
+  }
 }
 
 const json = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
