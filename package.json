@@ -1,0 +1,29 @@
+{
+  "name": "scormhub",
+  "version": "1.0.0",
+  "description": "Plataforma LMS/engine SCORM com criação de cursos por IA",
+  "main": "server/index.js",
+  "scripts": {
+    "build": "esbuild src/main.jsx --bundle --minify --target=es2018 --jsx=automatic --define:process.env.NODE_ENV=\\\"production\\\" --outfile=public/assets/app.js",
+    "start": "node --no-warnings server/index.js",
+    "dev": "npm run build && npm start"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@vercel/blob": "^3.0.1",
+    "adm-zip": "^0.6.1",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "fast-xml-parser": "^5.12.1",
+    "multer": "^2.5.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "engines": {
+    "node": "22.x"
+  }
+}

@@ -1,0 +1,26 @@
+-- Esquema do ScormHub (PostgreSQL / Supabase). Crie antes um role de login com search_path=scormhub (veja README).
+CREATE SCHEMA IF NOT EXISTS scormhub;
+SET search_path = scormhub;
+CREATE OR REPLACE FUNCTION scormhub.nowiso() RETURNS text LANGUAGE sql STABLE AS $f$ SELECT to_char(now() at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') $f$;
+CREATE TABLE IF NOT EXISTS scorm_users (id serial PRIMARY KEY, name text NOT NULL, email text UNIQUE NOT NULL, password text NOT NULL, role text NOT NULL DEFAULT 'admin', created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_sessions (token text PRIMARY KEY, user_id int NOT NULL REFERENCES scorm_users(id) ON DELETE CASCADE, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_apps (id text PRIMARY KEY, name text NOT NULL, secret text NOT NULL, is_management int DEFAULT 0, xapi_conversion int DEFAULT 1, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_courses (id text PRIMARY KEY, app_id text NOT NULL REFERENCES scorm_apps(id), title text NOT NULL, description text DEFAULT '', standard text NOT NULL, version int NOT NULL DEFAULT 0, tags text DEFAULT '[]', structure text NOT NULL DEFAULT '{}', properties text NOT NULL DEFAULT '{}', warnings text DEFAULT '[]', move_regs text DEFAULT 'always', source text DEFAULT 'upload', created_at text DEFAULT scormhub.nowiso(), updated_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_course_versions (course_id text NOT NULL REFERENCES scorm_courses(id) ON DELETE CASCADE, version int NOT NULL, structure text NOT NULL, created_at text DEFAULT scormhub.nowiso(), PRIMARY KEY (course_id, version));
+CREATE TABLE IF NOT EXISTS scorm_learners (id text PRIMARY KEY, email text UNIQUE NOT NULL, first_name text DEFAULT '', last_name text DEFAULT '', tags text DEFAULT '[]', archived int DEFAULT 0, portal_token text, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_registrations (id text PRIMARY KEY, course_id text NOT NULL REFERENCES scorm_courses(id) ON DELETE CASCADE, learner_id text NOT NULL REFERENCES scorm_learners(id) ON DELETE CASCADE, app_id text, version int DEFAULT 0, source text DEFAULT 'direct', source_id text, completion text DEFAULT 'unknown', success text DEFAULT 'unknown', score double precision, total_seconds double precision DEFAULT 0, attempts int DEFAULT 0, runtime text NOT NULL DEFAULT '{}', globals text NOT NULL DEFAULT '{}', is_sandbox int DEFAULT 0, first_access text, last_access text, completed_at text, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_launches (id serial PRIMARY KEY, registration_id text NOT NULL REFERENCES scorm_registrations(id) ON DELETE CASCADE, launched_at text DEFAULT scormhub.nowiso(), exited_at text, seconds double precision DEFAULT 0, user_agent text, log text DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS scorm_dispatches (id text PRIMARY KEY, course_id text NOT NULL REFERENCES scorm_courses(id) ON DELETE CASCADE, name text NOT NULL, destination text DEFAULT '', enabled int DEFAULT 1, reg_cap int DEFAULT 0, expires_at text, reg_count int DEFAULT 0, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_invitations (id text PRIMARY KEY, course_id text NOT NULL REFERENCES scorm_courses(id) ON DELETE CASCADE, subject text NOT NULL, message text DEFAULT '', is_public int DEFAULT 1, is_open int DEFAULT 1, reg_cap int DEFAULT 0, expires_at text, tags text DEFAULT '[]', created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_events (id serial PRIMARY KEY, type text NOT NULL, message text NOT NULL, user_name text, course_id text, learner_id text, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_statements (id text PRIMARY KEY, app_id text, actor text, verb text, object text, body text NOT NULL, stored text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_ai_jobs (id text PRIMARY KEY, prompt text NOT NULL, status text DEFAULT 'draft', outline text, course_id text, error text, created_at text DEFAULT scormhub.nowiso());
+CREATE TABLE IF NOT EXISTS scorm_settings (key text PRIMARY KEY, value text);
+CREATE TABLE IF NOT EXISTS scorm_xapi_state (k text PRIMARY KEY, body text, ctype text, updated text);
+CREATE INDEX IF NOT EXISTS idx_regs_course ON scorm_registrations(course_id);
+CREATE INDEX IF NOT EXISTS idx_regs_learner ON scorm_registrations(learner_id);
+CREATE INDEX IF NOT EXISTS idx_launch_reg ON scorm_launches(registration_id);
+CREATE INDEX IF NOT EXISTS idx_stmt_stored ON scorm_statements(stored);
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA scormhub TO scormhub_app;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA scormhub TO scormhub_app;
+GRANT EXECUTE ON FUNCTION scormhub.nowiso() TO scormhub_app;
