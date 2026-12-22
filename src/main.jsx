@@ -21,8 +21,11 @@ async function download(path, body, fallbackName) {
 // Envia um .zip: direto para o Blob (arquivos grandes, produção) ou multipart (local)
 async function uploadZip(file, extra = {}, mode = 'multipart', onProgress) {
   if (mode === 'blob') {
-    const b = await blobUpload(`uploads/${Date.now()}-${file.name.replace(/[^\w.\-]+/g, '_')}`, file, { access: 'public', handleUploadUrl: '/api/blob/upload', contentType: 'application/zip', multipart: file.size > 50 * 1048576, onUploadProgress: (e) => onProgress?.(e.percentage) });
-    return api('/api/courses/import-blob', { method: 'POST', body: { url: b.url, ...extra } });
+    let b;
+    try { b = await blobUpload(`uploads/${Date.now()}-${file.name.replace(/[^\w.\-]+/g, '_')}`, file, { access: 'public', handleUploadUrl: '/api/blob/upload', contentType: 'application/zip', multipart: file.size > 50 * 1048576, onUploadProgress: (e) => onProgress?.(e.percentage) }); }
+    catch (e) { throw new Error('Falha no envio do arquivo: ' + (e.message || e)); }
+    onProgress?.(100);
+    return api('/api/courses/import-blob', { method: 'POST', body: { url: b.url, fileName: file.name, ...extra } });
   }
   const fd = new FormData(); fd.append('file', file); for (const [k, v] of Object.entries(extra)) if (v) fd.append(k, v);
   return api('/api/courses/import', { method: 'POST', body: fd });
@@ -194,7 +197,7 @@ function CourseDetail({ id }) {
           <h2 style={{ fontSize: 14, marginTop: 16 }}>Versões</h2><table><tbody>{c.versions.map((v) => <tr key={v.version}><td>Versão {v.version}</td><td className="muted">{fmtDate(v.created_at)}</td><td><a href={`/preview/${id}?version=${v.version}`} target="_blank">Revisar</a></td></tr>)}</tbody></table>
           <Field label="Mover matrículas existentes para a nova versão"><div className="row"><select defaultValue={c.move_regs} id="mv"><option value="always">Sempre</option><option value="never">Nunca</option></select><button className="btn green sm" onClick={async () => { await api('/api/courses/' + id, { method: 'PUT', body: { move_regs: document.getElementById('mv').value } }); toast('Salvo'); }}>salvar</button></div></Field></div></div>
       <div className="row" style={{ justifyContent: 'space-between', marginTop: 12 }}><div className="small">{c.warnings.length ? <><b>Avisos do parser:</b><ul>{c.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></> : <span className="st-completed">✔ Parabéns, seu manifesto está ótimo!</span>}<div><a href={`/api/courses/${id}/manifest`} target="_blank">{c.structure.manifestFile}</a></div></div>
-        <button className="btn ghost" onClick={() => download(`/api/courses/${id}/export`, null, 'curso.zip')}>Exportar curso</button></div>
+        <button className="btn ghost" onClick={() => { location.href = `/api/courses/${id}/export`; }}>Exportar curso</button></div>
     </Panel>
 
     {props && <Panel title="Propriedades do curso (player)" color="var(--c-home)">
@@ -513,15 +516,46 @@ function Account() {
 }
 
 // ---------------- Modais globais ----------------
+const MAX_FILES = 10;
 function ImportModal({ onClose, url }) {
-  const [file, setFile] = useState(null); const [over, setOver] = useState(false); const [busy, setBusy] = useState(false); const [pct, setPct] = useState(null); const [u, setU] = useState(''); const [title, setTitle] = useState(''); const { toast, user } = useApp();
-  const go = async () => { setBusy(true); try { let c; if (url) c = await api('/api/courses/import-url', { method: 'POST', body: { url: u } }); else c = await uploadZip(file, { title }, user.uploads, (p) => setPct(Math.round(p)));
-    toast(`Curso importado: ${c.title}`); window.dispatchEvent(new Event('courses-changed')); onClose(); navigate('/app/library/' + c.id); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
-  return <Modal title={url ? 'Importar de URL' : 'Importar pacote SCORM, xAPI ou cmi5'} onClose={onClose} footer={<><button className="btn ghost" onClick={onClose}>Cancelar</button><button className="btn green" disabled={busy || (url ? !u : !file)} onClick={go}>{busy ? (pct != null && pct < 100 ? `Enviando ${pct}%…` : 'Processando pacote…') : 'Importar curso'}</button></>}>
+  const [items, setItems] = useState([]); const [over, setOver] = useState(false); const [busy, setBusy] = useState(false); const [u, setU] = useState(''); const [title, setTitle] = useState(''); const { toast, user } = useApp();
+  const add = (list) => {
+    const zips = [...list].filter((f) => /\.zip$/i.test(f.name));
+    if (zips.length < list.length) toast('Somente arquivos .zip são aceitos', true);
+    setItems((cur) => { const next = [...cur.filter((x) => x.status !== 'ok'), ...zips.map((f) => ({ file: f, status: 'aguardando', pct: 0 }))]; if (next.length > MAX_FILES) toast(`Máximo de ${MAX_FILES} arquivos por vez`, true); return next.slice(0, MAX_FILES); });
+  };
+  const upd = (i, patch) => setItems((cur) => cur.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+  const go = async () => {
+    setBusy(true);
+    if (url) { try { const c = await api('/api/courses/import-url', { method: 'POST', body: { url: u } }); toast(`Curso importado: ${c.title}`); window.dispatchEvent(new Event('courses-changed')); onClose(); navigate('/app/library/' + c.id); } catch (e) { toast(e.message, true); } setBusy(false); return; }
+    const done = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].status === 'ok') continue;
+      upd(i, { status: 'enviando', pct: 0, error: null });
+      try {
+        const c = await uploadZip(items[i].file, { title: items.length === 1 ? title : '' }, user.uploads, (p) => upd(i, { pct: Math.round(p), status: p >= 100 ? 'processando' : 'enviando' }));
+        upd(i, { status: 'ok', course: c }); done.push(c);
+      } catch (e) { upd(i, { status: 'erro', error: e.message }); }
+    }
+    setBusy(false);
+    if (done.length) window.dispatchEvent(new Event('courses-changed'));
+    const failed = items.length - done.length;
+    if (!failed && done.length === 1) { toast(`Curso importado: ${done[0].title}`); onClose(); navigate('/app/library/' + done[0].id); }
+    else toast(`${done.length} importado(s)${failed ? `, ${failed} com erro` : ''}`, !!failed);
+  };
+  const label = { aguardando: 'aguardando', enviando: 'enviando', processando: 'processando pacote…', ok: 'importado', erro: 'erro' };
+  const pending = items.filter((x) => x.status !== 'ok').length;
+  return <Modal wide={!url} title={url ? 'Importar de URL' : 'Importar pacotes SCORM, xAPI ou cmi5'} onClose={busy ? () => {} : onClose} footer={<><button className="btn ghost" disabled={busy} onClick={onClose}>{items.some((x) => x.status === 'ok') ? 'Fechar' : 'Cancelar'}</button><button className="btn green" disabled={busy || (url ? !u : !pending)} onClick={go}>{busy ? 'Importando…' : url ? 'Importar curso' : `Importar ${pending || ''} pacote${pending === 1 ? '' : 's'}`}</button></>}>
     {url ? <Field label="URL do arquivo .zip"><input value={u} onChange={(e) => setU(e.target.value)} placeholder="https://…/curso.zip" /></Field> : <>
-      <div className={'dz' + (over ? ' on' : '')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); setFile(e.dataTransfer.files[0]); }} onClick={() => document.getElementById('zipIn').click()}>
-        {file ? <b>📦 {file.name} ({(file.size / 1048576).toFixed(1)} MB)</b> : <>Arraste o arquivo .zip aqui ou clique para escolher<div className="small muted">SCORM 1.2 · SCORM 2004 (2ª, 3ª, 4ª ed.) · xAPI (tincan.xml) · cmi5</div></>}</div>
-      <input id="zipIn" type="file" accept=".zip" hidden onChange={(e) => setFile(e.target.files[0])} /><Field label="Título (opcional — padrão: título do manifesto)"><input value={title} onChange={(e) => setTitle(e.target.value)} /></Field></>}
+      <div className={'dz' + (over ? ' on' : '')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) add(e.dataTransfer.files); }} onClick={() => !busy && document.getElementById('zipIn').click()}>
+        Arraste até {MAX_FILES} arquivos .zip aqui ou clique para escolher<div className="small muted">SCORM 1.2 · SCORM 2004 (2ª, 3ª, 4ª ed.) · xAPI (tincan.xml) · cmi5 · cada pacote vira um curso</div></div>
+      <input id="zipIn" type="file" accept=".zip" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
+      {items.length > 0 && <table style={{ marginTop: 12 }}><tbody>{items.map((x, i) => <tr key={i}>
+        <td style={{ width: '45%' }}><b>📦 {x.file.name}</b><div className="small muted">{(x.file.size / 1048576).toFixed(1)} MB</div></td>
+        <td style={{ width: '35%' }}>{x.status === 'enviando' ? <><div className="bar-h"><i style={{ width: x.pct + '%' }} /></div><span className="small">enviando {x.pct}%</span></> : x.status === 'erro' ? <span className="small st-failed">✖ {x.error}</span> : x.status === 'ok' ? <Link to={`/app/library/${x.course.id}`} onClick={onClose} className="small st-completed">✔ {x.course.title}</Link> : <span className="small muted">{x.status === 'processando' ? <><span className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} /> {label[x.status]}</> : label[x.status]}</span>}</td>
+        <td style={{ textAlign: 'right' }}>{!busy && x.status !== 'ok' && <button className="btn sm ghost" onClick={() => setItems(items.filter((_, k) => k !== i))}>remover</button>}</td></tr>)}</tbody></table>}
+      {items.length === 1 && <Field label="Título (opcional — padrão: título do manifesto)"><input value={title} onChange={(e) => setTitle(e.target.value)} /></Field>}
+      {items.some((x) => x.status === 'erro') && !busy && <p className="small muted">Os arquivos com erro continuam na lista: clique em Importar para tentar de novo.</p>}</>}
   </Modal>;
 }
 function LearnerModal({ onClose, onDone }) {

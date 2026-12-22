@@ -117,7 +117,8 @@ async function importZip(filePath, { appId, courseId, title, source = 'upload', 
   const dir = path.join(TMP, 'x_' + crypto.randomBytes(6).toString('hex'));
   fs.mkdirSync(dir, { recursive: true });
   try {
-    const zip = new AdmZip(filePath);
+    let zip;
+    try { zip = new AdmZip(filePath); zip.getEntries(); } catch { throw new Error('O arquivo não é um .zip válido (corrompido ou incompleto)'); }
     for (const e of zip.getEntries()) {
       const target = path.join(dir, e.entryName);
       if (!target.startsWith(dir + path.sep)) throw new Error('Pacote contém caminhos inválidos');
@@ -279,13 +280,35 @@ app.post('/api/blob/upload', express.json(), wrap(async (req, res) => {
   res.json(out);
 }));
 // Depois do upload direto: baixa o zip do Blob, importa e apaga o zip enviado
+// Baixa um arquivo para /tmp em streaming, com novas tentativas (um blob recém-enviado pode levar
+// alguns segundos para ficar disponível no CDN)
+async function downloadToTmp(url, attempts = 6) {
+  const { Readable } = require('stream'); const { pipeline } = require('stream/promises');
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'cb=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) { const f = path.join(TMP, crypto.randomUUID() + '.zip'); await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(f)); return f; }
+      last = new Error(`HTTP ${r.status}`);
+    } catch (e) { last = e; }
+    await new Promise((ok) => setTimeout(ok, 1000 * (i + 1)));
+  }
+  throw new Error('Não foi possível ler o arquivo enviado (' + last.message + ')');
+}
 app.post('/api/courses/import-blob', auth, wrap(async (req, res) => {
   const url = String(req.body.url || '');
+  const name = String(req.body.fileName || url.split('/').pop());
   if (!storage.baseUrl() || !url.startsWith(storage.baseUrl() + '/uploads/')) throw new Error('URL de upload inválida');
-  const r = await fetch(url); if (!r.ok) throw new Error('Arquivo enviado não encontrado');
-  const f = tmpFile(Buffer.from(await r.arrayBuffer()));
-  try { res.json(await importZip(f, { courseId: req.body.courseId || undefined, title: req.body.title || undefined, user: req.user.name })); }
-  finally { try { const { del } = require('@vercel/blob'); await del(url, { token: storage.TOKEN }); } catch {} }
+  let stage = 'download';
+  try {
+    const f = await downloadToTmp(url);
+    stage = 'import';
+    res.json(await importZip(f, { courseId: req.body.courseId || undefined, title: req.body.title || undefined, user: req.user.name }));
+  } catch (e) {
+    console.error(`[import-blob] ${name} falhou na etapa ${stage}:`, e);
+    await logEvent('error', `Falha ao importar ${name} (${stage}): ${e.message}`, { user: req.user.name });
+    throw e;
+  } finally { try { const { del } = require('@vercel/blob'); await del(url, { token: storage.TOKEN }); } catch {} }
 }));
 app.post('/api/courses/import-url', auth, wrap(async (req, res) => {
   const r = await fetch(req.body.url); if (!r.ok) throw new Error('Não foi possível baixar o pacote: ' + r.status);
@@ -321,7 +344,14 @@ app.get('/api/courses/:id/export', auth, wrap(async (req, res) => {
   const prefix = coursePrefix(c.id, req.query.version ?? c.version) + '/';
   const zip = new AdmZip();
   for (const b of await storage.listPrefix(prefix)) zip.addFile(b.pathname.slice(prefix.length), await storage.readFile(b.pathname));
-  res.set('Content-Disposition', `attachment; filename="${c.title.replace(/[^\w\-]+/g, '_')}.zip"`).type('application/zip').send(zip.toBuffer());
+  const buf = zip.toBuffer(); const fname = `${c.title.replace(/[^\w\-]+/g, '_')}.zip`;
+  // Respostas de função na Vercel são limitadas (~4,5 MB): pacotes grandes saem pelo CDN do Blob
+  if (storage.isBlob && buf.length > 4 * 1024 * 1024) {
+    const pathname = `exports/${c.id}/${Date.now()}/${fname}`;
+    await storage.putFile(pathname, buf);
+    return res.redirect(302, storage.publicUrl(pathname) + '?download=1');
+  }
+  res.set('Content-Disposition', `attachment; filename="${fname}"`).type('application/zip').send(buf);
 }));
 app.get('/api/courses/:id/manifest', auth, wrap(async (req, res) => {
   const c = await getCourse(req.params.id); if (!c) return res.status(404).end();
