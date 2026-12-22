@@ -1,5 +1,6 @@
-// Geração de treinamentos com IA (Anthropic Messages API). Sem chave configurada, usa um gerador
-// de demonstração para que o fluxo (rascunho → revisão → publicação SCORM) funcione offline.
+// Geração de treinamentos com IA, usando o provedor configurado (Claude, OpenAI, Gemini, OpenRouter,
+// Llama, Grok, DeepSeek). Sem provedor configurado, usa um gerador de demonstração.
+const { chat } = require('./providers');
 
 const SYSTEM = `Você é um designer instrucional sênior especialista em educação corporativa e EAD.
 Crie treinamentos objetivos, práticos e aplicáveis, com linguagem clara em português do Brasil (salvo outro idioma pedido).
@@ -38,29 +39,6 @@ function extractJson(text) {
   return JSON.parse(text.slice(start, end + 1));
 }
 
-async function callAnthropic(prompt) {
-  const key = process.env.ANTHROPIC_API_KEY;
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: process.env.AI_MODEL || 'claude-sonnet-5-5', max_tokens: 16000, system: SYSTEM, messages: [{ role: 'user', content: prompt }] }),
-  });
-  if (!r.ok) throw new Error('Erro da API de IA: ' + r.status + ' ' + (await r.text()).slice(0, 300));
-  const j = await r.json();
-  return extractJson(j.content.map((c) => c.text || '').join(''));
-}
-
-async function callOpenAI(prompt) {
-  const r = await fetch((process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1') + '/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.OPENAI_API_KEY },
-    body: JSON.stringify({ model: process.env.AI_MODEL || 'gpt-4o', response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }] }),
-  });
-  if (!r.ok) throw new Error('Erro da API de IA: ' + r.status + ' ' + (await r.text()).slice(0, 300));
-  const j = await r.json();
-  return extractJson(j.choices[0].message.content);
-}
-
 function demoOutline(p) {
   const n = Math.max(1, Math.min(10, Number(p.modules) || 3));
   const topic = p.topic || 'Tema do treinamento';
@@ -84,19 +62,21 @@ function demoOutline(p) {
   };
 }
 
-async function generateOutline(params) {
-  const prompt = buildPrompt(params);
-  if (process.env.ANTHROPIC_API_KEY) return { outline: await callAnthropic(prompt), engine: 'anthropic' };
-  if (process.env.OPENAI_API_KEY) return { outline: await callOpenAI(prompt), engine: 'openai' };
-  return { outline: demoOutline(params), engine: 'demo' };
+// cfg = { provider, apiKey, model, baseUrl } ou null para o modo demonstração
+async function generateOutline(params, cfg) {
+  if (!cfg) return { outline: demoOutline(params), engine: 'demo' };
+  const r = await chat(cfg, { system: SYSTEM, user: buildPrompt(params), json: true });
+  return { outline: extractJson(r.text), engine: cfg.provider, model: r.model };
 }
 
 // Reescreve/expande uma seção específica sob instrução do usuário
-async function refineSection(section, instruction, context) {
-  const prompt = `Contexto do curso: ${context}\nReescreva a seção abaixo seguindo a instrução: "${instruction}".\nResponda só com JSON {"heading","body","keyPoints","example"}.\n${JSON.stringify(section)}`;
-  if (process.env.ANTHROPIC_API_KEY) return callAnthropic(prompt);
-  if (process.env.OPENAI_API_KEY) return callOpenAI(prompt);
-  return { ...section, body: section.body + `\n\n_(Ajuste de demonstração: ${instruction})_` };
+async function refineSection(section, instruction, context, cfg) {
+  if (!cfg) return { ...section, body: section.body + `\n\n_(Ajuste de demonstração: ${instruction})_` };
+  const r = await chat(cfg, {
+    system: 'Você é um designer instrucional sênior. Responda SOMENTE com JSON válido no formato {"heading","body","keyPoints","example"}; body em markdown simples.',
+    user: `Contexto do curso: ${context}\nReescreva a seção abaixo seguindo a instrução: "${instruction}".\n${JSON.stringify(section)}`, json: true, maxTokens: 4000,
+  });
+  return extractJson(r.text);
 }
 
 module.exports = { generateOutline, refineSection, demoOutline };

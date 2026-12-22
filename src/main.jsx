@@ -359,14 +359,14 @@ function Reports() {
 function AIStudio({ jobId }) {
   const jobs = useLoad(() => api('/api/ai/jobs')); const settings = useLoad(() => api('/api/settings'));
   const [f, set] = useState({ topic: '', client: '', audience: '', level: 'intermediário', modules: 4, sectionsPerModule: 3, quizPerModule: 3, finalQuestions: 5, language: 'Português (Brasil)', tone: 'profissional, direto e prático', objectives: '', sourceText: '' });
-  const [busy, setBusy] = useState(false); const { toast } = useApp();
-  const gen = async (e) => { e.preventDefault(); setBusy(true); try { const r = await api('/api/ai/generate', { method: 'POST', body: f }); toast(r.engine === 'demo' ? 'Roteiro de demonstração gerado (configure ANTHROPIC_API_KEY para IA real)' : 'Roteiro gerado com IA'); navigate('/app/ai/' + r.id); } catch (x) { toast(x.message, true); } finally { setBusy(false); } };
+  const [busy, setBusy] = useState(false); const { toast } = useApp(); const prov = useLoad(() => api('/api/ai/providers'));
+  const gen = async (e) => { e.preventDefault(); setBusy(true); try { const r = await api('/api/ai/generate', { method: 'POST', body: f }); toast(r.engine === 'demo' ? 'Roteiro de demonstração gerado (configure um provedor de IA em Conta)' : `Roteiro gerado com ${r.model || r.engine}`); navigate('/app/ai/' + r.id); } catch (x) { toast(x.message, true); } finally { setBusy(false); } };
   const loadFile = async (file) => { const t = await file.text(); set({ ...f, sourceText: t.slice(0, 60000) }); toast(`Material carregado (${t.length} caracteres)`); };
   if (jobId) return <OutlineEditor id={jobId} onBack={() => { navigate('/app/ai'); jobs.reload(); }} />;
   const v = (k) => ({ value: f[k], onChange: (e) => set({ ...f, [k]: e.target.value }) });
   return <>
     <h1><span style={{ color: 'var(--c-ai)' }}>✨</span> Estúdio de criação com IA</h1>
-    <p className="muted" style={{ marginTop: -8 }}>Descreva o treinamento pedido pelo cliente. A IA gera o roteiro instrucional completo (módulos, conteúdo, exemplos e avaliações); você revisa, ajusta e publica como pacote SCORM pronto para rodar aqui ou em qualquer LMS. Motor atual: <b>{settings.data?.ai || '…'}</b></p>
+    <p className="muted" style={{ marginTop: -8 }}>Descreva o treinamento pedido pelo cliente. A IA gera o roteiro instrucional completo (módulos, conteúdo, exemplos e avaliações); você revisa, ajusta e publica como pacote SCORM pronto para rodar aqui ou em qualquer LMS. Motor padrão: <b>{settings.data?.ai === 'demo' ? 'demonstração — configure em Conta › Motor de IA' : settings.data?.ai || '…'}</b></p>
     <div className="grid2" style={{ gridTemplateColumns: '1.3fr 1fr', alignItems: 'start' }}>
       <Panel title="Novo treinamento" color="var(--c-ai)"><form onSubmit={gen}>
         <Field label="Tema do treinamento *"><input required {...v('topic')} placeholder="Ex.: Liderança ágil para gestores de tecnologia" /></Field>
@@ -374,6 +374,8 @@ function AIStudio({ jobId }) {
           <Field label="Nível"><select {...v('level')}><option>introdutório</option><option>intermediário</option><option>avançado</option><option>executivo</option></select></Field><Field label="Idioma"><input {...v('language')} /></Field>
           <Field label="Módulos"><input type="number" min="1" max="12" {...v('modules')} /></Field><Field label="Seções por módulo"><input type="number" min="1" max="8" {...v('sectionsPerModule')} /></Field>
           <Field label="Questões por módulo"><input type="number" min="0" max="10" {...v('quizPerModule')} /></Field><Field label="Questões na avaliação final"><input type="number" min="0" max="30" {...v('finalQuestions')} /></Field></div>
+        <div className="grid2" style={{ gap: 12 }}><Field label="Motor de IA"><select value={f.provider || ''} onChange={(e) => set({ ...f, provider: e.target.value, model: '' })}><option value="">Padrão ({prov.data?.providers.find((p) => p.id === prov.data?.active)?.label || 'demonstração'})</option>{(prov.data?.providers || []).filter((p) => p.configured).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</select></Field>
+          <Field label="Modelo (opcional)"><input value={f.model || ''} onChange={(e) => set({ ...f, model: e.target.value })} placeholder={(prov.data?.providers.find((p) => p.id === (f.provider || prov.data?.active)) || {}).model || 'modelo padrão do provedor'} /></Field></div>
         <Field label="Tom de voz"><input {...v('tone')} /></Field>
         <Field label="Objetivos pedidos pelo cliente"><textarea {...v('objectives')} placeholder="O que os participantes devem ser capazes de fazer ao final?" /></Field>
         <Field label="Material de referência (opcional)"><textarea {...v('sourceText')} placeholder="Cole aqui ementa, apostila, política interna, transcrição…" style={{ minHeight: 120 }} /><input type="file" accept=".txt,.md,.csv,.html,.json" onChange={(e) => e.target.files[0] && loadFile(e.target.files[0])} /></Field>
@@ -391,7 +393,7 @@ function OutlineEditor({ id, onBack }) {
   const up = (fn) => { const n = JSON.parse(JSON.stringify(o)); fn(n); setO(n); };
   const save = async () => { await api('/api/ai/jobs/' + id, { method: 'PUT', body: { outline: o } }); toast('Rascunho salvo'); };
   const refine = async (mi, si) => { const ins = prompt('Como a IA deve reescrever esta seção? (ex.: "mais exemplos do varejo", "linguagem mais simples")'); if (!ins) return; setBusy(`r${mi}-${si}`);
-    try { const n = await api('/api/ai/refine', { method: 'POST', body: { section: o.modules[mi].sections[si], instruction: ins, context: o.title } }); up((x) => { x.modules[mi].sections[si] = { ...x.modules[mi].sections[si], ...n }; }); } catch (e) { toast(e.message, true); } setBusy(''); };
+    try { const n = await api('/api/ai/refine', { method: 'POST', body: { section: o.modules[mi].sections[si], instruction: ins, context: o.title, provider: s.data.prompt?.provider || undefined, model: s.data.prompt?.model || undefined } }); up((x) => { x.modules[mi].sections[si] = { ...x.modules[mi].sections[si], ...n }; }); } catch (e) { toast(e.message, true); } setBusy(''); };
   const publish = async () => { setBusy('pub'); try { await api('/api/ai/jobs/' + id, { method: 'PUT', body: { outline: o } }); const r = await api(`/api/ai/jobs/${id}/publish`, { method: 'POST', body: pub }); toast('Curso publicado na biblioteca'); navigate('/app/library/' + r.courseId); } catch (e) { toast(e.message, true); } setBusy(''); };
   const dl = async () => { await api('/api/ai/jobs/' + id, { method: 'PUT', body: { outline: o } }); download(`/api/ai/jobs/${id}/download`, pub, 'curso.zip'); };
   const Q = ({ list, path }) => <div style={{ marginTop: 8 }}>{list.map((q, qi) => <div key={qi} style={{ background: '#f7f9fb', padding: 10, borderRadius: 6, marginBottom: 8 }}>
@@ -457,6 +459,40 @@ curl -u APP_ID:SECRET -H 'Content-Type: application/json' \\
 curl -u APP_ID:SECRET ${location.origin}/api/v2/registrations/R...`}</pre></Panel></div>
   </>;
 }
+
+// ---------------- Motor de IA (provedores) ----------------
+function AIEngines() {
+  const s = useLoad(() => api('/api/ai/providers')); const { toast } = useApp();
+  const [edit, setEdit] = useState({}); const [models, setModels] = useState({}); const [busy, setBusy] = useState('');
+  if (!s.data) return <Loading s={s} />;
+  const d = s.data; const f = (id, k) => edit[id]?.[k];
+  const set = (id, k, v) => setEdit({ ...edit, [id]: { ...edit[id], [k]: v } });
+  const save = async (p, extra = {}) => { setBusy('save' + p.id); try { const e = edit[p.id] || {}; await api('/api/ai/providers/' + p.id, { method: 'PUT', body: { ...(e.apiKey ? { apiKey: e.apiKey } : {}), ...(e.model !== undefined ? { model: e.model } : {}), ...(e.baseUrl !== undefined ? { baseUrl: e.baseUrl } : {}), ...extra } }); setEdit({ ...edit, [p.id]: {} }); toast(`${p.label} salvo`); s.reload(); } catch (x) { toast(x.message, true); } setBusy(''); };
+  const test = async (p) => { setBusy('test' + p.id); try { const r = await api(`/api/ai/providers/${p.id}/test`, { method: 'POST', body: {} }); toast(r.ok ? `✔ ${p.label} respondeu em ${(r.ms / 1000).toFixed(1)}s (${r.model})` : r.error, !r.ok); s.reload(); } catch (x) { toast(x.message, true); } setBusy(''); };
+  const list = async (p) => { setBusy('list' + p.id); try { const r = await api(`/api/ai/providers/${p.id}/models`); setModels({ ...models, [p.id]: r }); toast(`${r.length} modelos disponíveis em ${p.label}`); } catch (x) { toast(x.message, true); } setBusy(''); };
+  const activate = async (id) => { await api('/api/ai/active', { method: 'PUT', body: { provider: id } }); toast('Provedor padrão atualizado'); s.reload(); };
+  return <Panel title="Motor de IA" color="var(--c-ai)" right={<span className="small">Padrão em uso: <b>{d.providers.find((p) => p.id === d.active)?.label || 'demonstração'}</b></span>}>
+    <p className="small muted" style={{ marginTop: 0 }}>Cadastre a chave de um ou mais provedores. As chaves ficam criptografadas no banco e nunca voltam para o navegador. O provedor padrão é usado no Estúdio IA, que também permite escolher outro a cada geração.</p>
+    <div style={{ display: 'grid', gap: 12 }}>{d.providers.map((p) => { const lt = p.lastTest; return <div key={p.id} style={{ border: '1px solid var(--line)', borderRadius: 8, padding: 14, background: d.active === p.id ? '#fffaf0' : '#fff' }}>
+      <div className="row" style={{ marginBottom: 10 }}><b className="grow">{p.label}</b>
+        {p.configured ? <span className="tag green">configurado</span> : <span className="tag gray">sem chave</span>}
+        {p.keySource && <span className="small muted">{p.keySource} {p.keyHint}</span>}
+        {lt && <span className={'small ' + (lt.ok ? 'st-completed' : 'st-failed')} title={lt.error || lt.reply}>{lt.ok ? '✔ testado' : '✖ falhou'}</span>}
+        <label className="check small" style={{ margin: 0 }}><input type="radio" name="aiActive" checked={d.chosen === p.id} disabled={!p.configured} onChange={() => activate(p.id)} />padrão</label></div>
+      <div className="grid2" style={{ gridTemplateColumns: p.editableBaseUrl ? '1.2fr 1fr 1.2fr' : '1.2fr 1fr', gap: 10 }}>
+        <Field label={<>Chave de API · <a href={p.keyUrl} target="_blank" rel="noreferrer">obter chave</a></>}><input type="password" autoComplete="new-password" placeholder={p.configured ? 'Manter a chave atual' : 'Cole a chave aqui'} value={f(p.id, 'apiKey') || ''} onChange={(e) => set(p.id, 'apiKey', e.target.value)} /></Field>
+        <Field label="Modelo"><input list={'models-' + p.id} value={f(p.id, 'model') ?? p.model} onChange={(e) => set(p.id, 'model', e.target.value)} /><datalist id={'models-' + p.id}>{(models[p.id] || []).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</datalist></Field>
+        {p.editableBaseUrl && <Field label="Endpoint (compatível com OpenAI)"><input placeholder={p.defaultBaseUrl} value={f(p.id, 'baseUrl') ?? p.baseUrl} onChange={(e) => set(p.id, 'baseUrl', e.target.value)} /></Field>}
+      </div>
+      {p.id === 'llama' && <p className="small muted" style={{ margin: '0 0 8px' }}>Use a Llama API da Meta (padrão), ou um endpoint compatível: Groq <code>https://api.groq.com/openai/v1</code>, Together <code>https://api.together.xyz/v1</code> ou Ollama.</p>}
+      <div className="row"><button className="btn sm green" disabled={busy === 'save' + p.id} onClick={() => save(p)}>Salvar</button>
+        <button className="btn sm ghost" disabled={!p.configured || !!busy} onClick={() => test(p)}>{busy === 'test' + p.id ? 'Testando…' : 'Testar conexão'}</button>
+        <button className="btn sm ghost" disabled={!p.configured || !!busy} onClick={() => list(p)}>{busy === 'list' + p.id ? 'Buscando…' : 'Listar modelos'}</button>
+        {p.keySource === 'plataforma' && <button className="btn sm ghost" onClick={() => confirm(`Remover a chave do ${p.label}?`) && save(p, { clearKey: true })}>Remover chave</button>}
+        {lt && !lt.ok && <span className="small st-failed">{lt.error}</span>}</div>
+    </div>; })}</div>
+  </Panel>;
+}
 function Account() {
   const s = useLoad(() => api('/api/settings')); const { toast, refreshUser } = useApp(); const [b, setB] = useState(null); const [pw, setPw] = useState({ current: '', password: '' }); const [nu, setNu] = useState({ name: '', email: '', password: '' });
   useEffect(() => { if (s.data) setB(s.data.brand); }, [s.data]);
@@ -470,7 +506,8 @@ function Account() {
       <Panel title="Usuários administradores" color="var(--c-account)">{s.data.users.map((u) => <div key={u.id} className="row" style={{ padding: '6px 0', borderBottom: '1px solid #eef1f4' }}><span className="grow"><b>{u.name}</b> <span className="muted">{u.email}</span></span><button className="btn sm ghost" onClick={async () => { if (confirm('Remover usuário?')) { try { await api('/api/users/' + u.id, { method: 'DELETE' }); s.reload(); } catch (e) { toast(e.message, true); } } }}>✕</button></div>)}
         <h4>Novo usuário</h4><div className="row"><input placeholder="Nome" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} /><input placeholder="E-mail" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} /><input type="password" placeholder="Senha" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} /><button className="btn blue" onClick={async () => { try { await api('/api/users', { method: 'POST', body: nu }); setNu({ name: '', email: '', password: '' }); s.reload(); toast('Usuário criado'); } catch (e) { toast(e.message, true); } }}>Adicionar</button></div></Panel>
       <Panel title="Alterar minha senha" color="var(--c-account)"><div className="row"><input type="password" placeholder="Senha atual" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /><input type="password" placeholder="Nova senha" value={pw.password} onChange={(e) => setPw({ ...pw, password: e.target.value })} /><button className="btn blue" onClick={async () => { try { await api('/api/users/me/password', { method: 'PUT', body: pw }); setPw({ current: '', password: '' }); toast('Senha alterada'); } catch (e) { toast(e.message, true); } }}>Salvar</button></div></Panel>
-      <Panel title="Ambiente" color="var(--c-account)"><div className="kv"><b>URL base</b><span>{s.data.baseUrl}</span><b>Armazenamento</b><span>{s.data.storage}</span><b>Motor de IA</b><span>{s.data.ai === 'demo' ? 'demonstração (defina ANTHROPIC_API_KEY)' : s.data.ai}</span></div></Panel>
+      <div style={{ gridColumn: "1 / -1" }}><AIEngines /></div>
+      <Panel title="Ambiente" color="var(--c-account)"><div className="kv"><b>URL base</b><span>{s.data.baseUrl}</span><b>Armazenamento</b><span>{s.data.storage}</span><b>Motor de IA</b><span>{s.data.ai === 'demo' ? 'demonstração (configure um provedor abaixo)' : s.data.ai}</span></div></Panel>
     </div>
   </>;
 }

@@ -32,7 +32,11 @@ Plataforma própria inspirada no SCORM Cloud: hospeda e executa pacotes SCORM/xA
 - **Supabase (Postgres)**: esquema `scormhub` (`sql/schema.sql`), acessado por um role próprio `scormhub_app` via pooler.
 - **Vercel Blob**: arquivos dos pacotes (`courses/<id>/v<versão>/...`). O HTML dos cursos passa pela função (mesma origem, exigência da API SCORM); demais arquivos vão direto do CDN do Blob. Uploads grandes vão do navegador direto ao Blob.
 
-Variáveis de ambiente: `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `BASE_URL`, `SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (só no primeiro acesso), `ANTHROPIC_API_KEY` (opcional, IA real).
+Variáveis de ambiente: `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `BASE_URL`, `SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (só no primeiro acesso), chaves de IA opcionais por variável (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `LLAMA_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`).
+
+## Motor de IA
+
+Em **Conta › Motor de IA** cadastre a chave de um ou mais provedores: Claude (Anthropic), OpenAI (ChatGPT), Google Gemini, OpenRouter, Llama (Meta, ou qualquer endpoint compatível com OpenAI como Groq, Together e Ollama), Grok (xAI) e DeepSeek. As chaves ficam criptografadas (AES-256-GCM, derivada do `SECRET`) e nunca voltam ao navegador. Cada provedor tem *Testar conexão* e *Listar modelos*; o marcado como padrão é usado no Estúdio IA, que também permite escolher provedor e modelo a cada geração. Código: `server/ai/providers.js`.
 
 ## Rodar localmente
 

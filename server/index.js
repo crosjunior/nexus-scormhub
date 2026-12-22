@@ -15,6 +15,7 @@ const { parsePackage } = require('./scorm/manifest');
 const { rollup, parse12Time, parseIsoDuration } = require('./scorm/rollup');
 const { playerHtml } = require('./player');
 const { generateOutline, refineSection } = require('./ai/generator');
+const { PROVIDERS, listModels, testConnection } = require('./ai/providers');
 const { buildPackage } = require('./ai/packager');
 const { APP_HTML } = require('./app-html');
 
@@ -42,6 +43,37 @@ const DEFAULT_PROPS = { showNavBar: true, showTree: true, showPrevNext: true, sh
 const DEFAULT_BRAND = { name: 'ScormHub', color: '#1f3a52', accent: '#5cb85c', logoText: 'ScormHub' };
 const getBrand = async () => ({ ...DEFAULT_BRAND, ...json((await one("SELECT value FROM scorm_settings WHERE key='brand'"))?.value, {}) });
 const nowIso = () => new Date().toISOString();
+
+// ---------- Motor de IA: configuração por provedor, chaves criptografadas (AES-256-GCM) ----------
+const aiKey = () => crypto.createHash('sha256').update(SECRET + ':ai-keys').digest();
+function encrypt(text) {
+  const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', aiKey(), iv);
+  const ct = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return [iv, c.getAuthTag(), ct].map((b) => b.toString('base64')).join(':');
+}
+function decrypt(enc) {
+  try { const [iv, tag, ct] = String(enc).split(':').map((x) => Buffer.from(x, 'base64')); const d = crypto.createDecipheriv('aes-256-gcm', aiKey(), iv); d.setAuthTag(tag); return Buffer.concat([d.update(ct), d.final()]).toString('utf8'); } catch { return null; }
+}
+const getAIConfig = async () => json((await one("SELECT value FROM scorm_settings WHERE key='ai'"))?.value, { active: null, providers: {} });
+const saveAIConfig = (cfg) => exec("INSERT INTO scorm_settings (key,value) VALUES ('ai',?) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", JSON.stringify(cfg));
+// Monta a configuração efetiva de um provedor (chave salva na plataforma ou variável de ambiente)
+function providerCfg(conf, id) {
+  const p = PROVIDERS[id]; if (!p) return null;
+  const c = conf.providers?.[id] || {};
+  const apiKey = (c.key && decrypt(c.key)) || process.env[p.env] || '';
+  return { provider: id, apiKey, model: c.model || p.model, baseUrl: c.baseUrl || p.baseUrl, keySource: c.key ? 'plataforma' : process.env[p.env] ? 'variável de ambiente' : null };
+}
+// Provedor a usar: o pedido explícito, o padrão escolhido, ou o primeiro com chave; null = demonstração
+async function resolveAI(override = {}) {
+  const conf = await getAIConfig();
+  const ids = [override.provider, conf.active, ...Object.keys(PROVIDERS)].filter(Boolean);
+  for (const id of ids) {
+    const c = providerCfg(conf, id);
+    if (c && (c.apiKey || (id === 'llama' && conf.providers?.llama?.baseUrl && !/llama\.com/.test(c.baseUrl)))) return { ...c, model: override.model || c.model };
+    if (override.provider && id === override.provider) throw new Error(`O provedor ${PROVIDERS[id]?.label || id} não está configurado`);
+  }
+  return null;
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const defaultApp = () => one('SELECT * FROM scorm_apps ORDER BY created_at LIMIT 1');
 const coursePrefix = (cid, version) => `courses/${cid}/v${version}`;
@@ -620,7 +652,7 @@ app.delete('/api/apps/:id', auth, wrap(async (req, res) => {
 }));
 
 // ---- Conta / configurações / usuários
-app.get('/api/settings', auth, wrap(async (req, res) => res.json({ brand: await getBrand(), baseUrl: BASE_URL, storage: storage.isBlob ? 'Vercel Blob' : 'disco local', ai: process.env.ANTHROPIC_API_KEY ? 'anthropic' : process.env.OPENAI_API_KEY ? 'openai' : 'demo', users: await many('SELECT id,name,email,role,created_at FROM scorm_users ORDER BY id') })));
+app.get('/api/settings', auth, wrap(async (req, res) => res.json({ brand: await getBrand(), baseUrl: BASE_URL, storage: storage.isBlob ? 'Vercel Blob' : 'disco local', ai: await (async () => { const c = await resolveAI().catch(() => null); return c ? `${PROVIDERS[c.provider].label} · ${c.model}` : 'demo'; })(), users: await many('SELECT id,name,email,role,created_at FROM scorm_users ORDER BY id') })));
 app.put('/api/settings', auth, wrap(async (req, res) => {
   if (req.body.brand) await exec("INSERT INTO scorm_settings (key,value) VALUES ('brand',?) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", JSON.stringify({ ...(await getBrand()), ...req.body.brand }));
   res.json({ brand: await getBrand() });
@@ -640,6 +672,43 @@ app.put('/api/users/me/password', auth, wrap(async (req, res) => {
 app.delete('/api/users/:id', auth, wrap(async (req, res) => { if (Number(req.params.id) === req.user.id) throw new Error('Você não pode excluir seu próprio usuário'); await exec('DELETE FROM scorm_users WHERE id=?', Number(req.params.id)); res.json({ ok: true }); }));
 
 // ---- Estúdio de IA
+// Configuração dos provedores de IA (chaves nunca são devolvidas ao navegador)
+app.get('/api/ai/providers', auth, wrap(async (req, res) => {
+  const conf = await getAIConfig(); const active = await resolveAI().catch(() => null);
+  res.json({ active: active?.provider || null, chosen: conf.active || null, providers: Object.entries(PROVIDERS).map(([id, p]) => {
+    const c = providerCfg(conf, id); const saved = conf.providers?.[id] || {};
+    return { id, label: p.label, keyUrl: p.keyUrl, defaultModel: p.model, defaultBaseUrl: p.baseUrl, editableBaseUrl: !!p.editableBaseUrl || id === 'openrouter',
+      model: c.model, baseUrl: saved.baseUrl || '', configured: !!c.apiKey, keySource: c.keySource, keyHint: c.apiKey ? '••••' + c.apiKey.slice(-4) : '', lastTest: saved.lastTest || null };
+  }) });
+}));
+app.put('/api/ai/providers/:id', auth, wrap(async (req, res) => {
+  const id = req.params.id; if (!PROVIDERS[id]) throw new Error('Provedor desconhecido');
+  const conf = await getAIConfig(); conf.providers = conf.providers || {}; const c = (conf.providers[id] = conf.providers[id] || {});
+  if (req.body.apiKey) c.key = encrypt(String(req.body.apiKey).trim());
+  if (req.body.clearKey) delete c.key;
+  if (req.body.model !== undefined) c.model = String(req.body.model).trim() || undefined;
+  if (req.body.baseUrl !== undefined) c.baseUrl = String(req.body.baseUrl).trim().replace(/\/$/, '') || undefined;
+  if (req.body.makeActive) conf.active = id;
+  await saveAIConfig(conf);
+  await logEvent('ai', `Configuração de IA atualizada: ${PROVIDERS[id].label}`, { user: req.user.name });
+  res.json({ ok: true });
+}));
+app.put('/api/ai/active', auth, wrap(async (req, res) => {
+  const conf = await getAIConfig(); if (req.body.provider && !PROVIDERS[req.body.provider]) throw new Error('Provedor desconhecido');
+  conf.active = req.body.provider || null; await saveAIConfig(conf); res.json({ ok: true });
+}));
+app.post('/api/ai/providers/:id/test', auth, wrap(async (req, res) => {
+  const conf = await getAIConfig(); const cfg = providerCfg(conf, req.params.id); if (!cfg) throw new Error('Provedor desconhecido');
+  if (req.body.model) cfg.model = req.body.model;
+  let result;
+  try { result = await testConnection(cfg); } catch (e) { result = { ok: false, error: e.message }; }
+  conf.providers = conf.providers || {}; conf.providers[req.params.id] = { ...(conf.providers[req.params.id] || {}), lastTest: { ...result, at: nowIso() } };
+  await saveAIConfig(conf); res.json(result);
+}));
+app.get('/api/ai/providers/:id/models', auth, wrap(async (req, res) => {
+  const cfg = providerCfg(await getAIConfig(), req.params.id); if (!cfg) throw new Error('Provedor desconhecido');
+  res.json(await listModels(cfg));
+}));
 app.get('/api/ai/jobs', auth, wrap(async (req, res) => res.json((await many('SELECT id,status,course_id,error,created_at,prompt FROM scorm_ai_jobs ORDER BY created_at DESC')).map((j) => ({ ...j, prompt: json(j.prompt, {}) })))));
 app.get('/api/ai/jobs/:id', auth, wrap(async (req, res) => { const j = await one('SELECT * FROM scorm_ai_jobs WHERE id=?', req.params.id); if (!j) return res.status(404).end(); res.json({ ...j, prompt: json(j.prompt, {}), outline: json(j.outline, null) }); }));
 app.post('/api/ai/generate', auth, wrap(async (req, res) => {
@@ -647,15 +716,16 @@ app.post('/api/ai/generate', auth, wrap(async (req, res) => {
   const jid = id('J');
   await exec("INSERT INTO scorm_ai_jobs (id,prompt,status) VALUES (?,?,'generating')", jid, JSON.stringify(req.body));
   try {
-    const { outline, engine } = await generateOutline(req.body);
+    const cfg = await resolveAI({ provider: req.body.provider || undefined, model: req.body.model || undefined });
+    const { outline, engine, model } = await generateOutline(req.body, cfg);
     await exec("UPDATE scorm_ai_jobs SET outline=?, status='draft' WHERE id=?", JSON.stringify(outline), jid);
-    await logEvent('ai', `Roteiro gerado com IA (${engine}): '${outline.title}'`, { user: req.user.name });
-    res.json({ id: jid, outline, engine });
+    await logEvent('ai', `Roteiro gerado com IA (${engine}${model ? ' · ' + model : ''}): '${outline.title}'`, { user: req.user.name });
+    res.json({ id: jid, outline, engine, model });
   } catch (e) { await exec("UPDATE scorm_ai_jobs SET status='error', error=? WHERE id=?", e.message, jid); throw e; }
 }));
 app.put('/api/ai/jobs/:id', auth, wrap(async (req, res) => { await exec('UPDATE scorm_ai_jobs SET outline=? WHERE id=?', JSON.stringify(req.body.outline), req.params.id); res.json({ ok: true }); }));
 app.delete('/api/ai/jobs/:id', auth, wrap(async (req, res) => { await exec('DELETE FROM scorm_ai_jobs WHERE id=?', req.params.id); res.json({ ok: true }); }));
-app.post('/api/ai/refine', auth, wrap(async (req, res) => res.json(await refineSection(req.body.section, req.body.instruction, req.body.context || ''))));
+app.post('/api/ai/refine', auth, wrap(async (req, res) => res.json(await refineSection(req.body.section, req.body.instruction, req.body.context || '', await resolveAI({ provider: req.body.provider || undefined, model: req.body.model || undefined })))));
 async function jobPackage(j, body) {
   const outline = json(j.outline, {}); const prompt = json(j.prompt, {});
   return { outline, buf: buildPackage(outline, { standard: body.standard || 'scorm12', mastery: body.mastery ?? 70, primary: body.primary, accent: body.accent, client: prompt.client }) };
