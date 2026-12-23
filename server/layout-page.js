@@ -28,13 +28,13 @@ async function detectLayoutData(read, scoHref) {
 
 function layoutHtml(brand, { std, layout, lessonId, passing }) {
   const cfg = JSON.stringify({ std, logoUrl: brand.logoUrl || '', bannerUrl: brand.bannerUrl || '', passing, lessonId }).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="pt-BR"><head>${head(brand, 'Aula')}</head><body class="min-h-screen bg-gradient-to-br from-brand-50 via-slate-50 to-sky-50 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900">
+  return `<!doctype html><html lang="pt-BR"><head>${head(brand, 'Aula')}<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700&family=Poppins:wght@400;500;600;700&display=swap"><link rel="stylesheet" href="/player/nexus.css?v=5"></head><body class="nxp-body">
 <div id="nx"></div>
 <script>window.__NX__=${cfg};${layout.shared ? `window.SHARED=${JSON.stringify(layout.shared)};` : ''}
 (function(){try{var P=window.parent&&window.parent.__PLAYER__;if(!P)return;var n=window.__NX__;var l=(P.lessons||[]).filter(function(x){return x.id===n.lessonId})[0];
-n.course=P.course.title;if(l){n.lessonTitle=l.title;if(P.course.useModules)n.module=l.moduleTitle;}if(P.course.passing!=null&&n.passing==null)n.passing=P.course.passing;}catch(e){}})();</script>
+n.course=P.course.title;if(l){n.lessonTitle=l.title;if(P.course.useModules&&l.moduleTitle)n.module=l.moduleTitle;}if(P.course.passing!=null&&n.passing==null)n.passing=P.course.passing;}catch(e){}})();</script>
 ${layout.scripts.map((s) => `<script src="${esc(s)}"></script>`).join('\n')}
-<script src="/player/fx.js?v=4"></script><script src="/player/layout.js?v=4"></script>
+<script src="/player/fx.js?v=5"></script><script src="/player/layout.js?v=5"></script>
 </body></html>`;
 }
 module.exports = { detectLayoutData, layoutHtml };

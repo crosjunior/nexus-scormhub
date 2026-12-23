@@ -163,11 +163,18 @@
   }
   function markAttempted() { runtime[current.id] = runtime[current.id] || { cmi: {} }; runtime[current.id].attempted = true; }
   // Aulas nativas avisam o player por postMessage
+  const STEPS = {};
   window.addEventListener('message', (e) => {
-    if (e.origin !== location.origin || !e.data || e.data.type !== 'scormhub:lesson') return;
-    if (e.data.rollup) applyRollup(e.data.rollup);
-    if (e.data.next) go(1);
+    if (e.origin !== location.origin || !e.data) return;
+    const d = e.data;
+    if (d.type === 'scormhub:lesson') { if (d.rollup) applyRollup(d.rollup); if (d.next) go(1); }
+    // Etapas da aula (layout da plataforma) aparecem no menu lateral, sob a aula atual
+    if (d.type === 'scormhub:steps' && d.lessonId) { STEPS[d.lessonId] = d.steps; renderList(); setStep(d.lessonId === (current && current.id) ? d.current : ''); }
+    // Tela cheia do vídeo: o quadro da aula cobre a janela toda (inclusive o menu)
+    if (d.type === 'scormhub:fullscreen') $('#stageMain').classList.toggle('nxs-full', !!d.on);
+    if (d.type === 'scormhub:theme') { document.documentElement.classList.toggle('dark', !!d.dark); }
   });
+  function setStep(label) { const has = !!label; $('#crumbStep').textContent = label || ''; $('#crumbStep').classList.toggle('hidden', !has); $('#crumbStepSep').classList.toggle('hidden', !has); }
 
   // ---------------- Navegação ----------------
   function urlFor(l) {
@@ -193,7 +200,7 @@
     const showMod = CFG.course.useModules && l.moduleTitle;
     $('#crumbModule').textContent = l.moduleTitle || ''; $('#crumbModule').classList.toggle('hidden', !showMod); $('#crumbModuleSep').classList.toggle('hidden', !showMod);
     document.title = l.title + ' — ' + CFG.course.title;
-    renderList(); renderNav(); renderEntry(); renderSuspend();
+    setStep(''); renderList(); renderNav(); renderEntry(); renderSuspend();
     const mode = CFG.course.launchMode || 'iframe';
     if (mode !== 'iframe' && (isScorm(l) || l.type === 'cmi5' || l.type === 'xapi')) {
       frame.src = 'about:blank';
@@ -272,16 +279,22 @@
     return { icon: '○', cls: 'text-slate-300 dark:text-slate-600', label: 'Não iniciada' };
   }
   function renderList() {
-    const el = $('#lessonList'); let html = ''; let lastMod;
+    const el = $('#lessonList'); let html = ''; let lastMod; let modN = 0;
+    const done = lessons.filter((l) => statusOf(l.id).label === 'Concluída' || statusOf(l.id).label === 'Aprovado').length;
     lessons.forEach((l, i) => {
-      if (CFG.course.useModules && l.moduleId !== lastMod) { lastMod = l.moduleId; html += '<p class="px-2.5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">' + esc(l.moduleTitle || 'Sem módulo') + '</p>'; }
-      const s = statusOf(l.id);
-      html += '<button data-i="' + i + '" ' + (current && current.id === l.id ? 'aria-current="true"' : '') + ' ' + (P.choiceNav === false ? 'disabled' : '') + ' class="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">' +
-        '<span class="mt-0.5 w-4 shrink-0 text-center text-xs ' + s.cls + '" title="' + s.label + '">' + s.icon + '</span><span class="min-w-0 flex-1"><span class="block truncate">' + esc(l.title) + '</span><span class="block text-[11px] text-slate-400">' + LABEL[l.type] + (l.duration ? ' · ' + l.duration + ' min' : '') + (l.required ? '' : ' · opcional') + '</span></span></button>';
+      if (CFG.course.useModules && l.moduleId !== lastMod) { lastMod = l.moduleId; modN++; html += '<div class="nxs-mh"><span class="nxs-mn">' + String(modN).padStart(2, '0') + '</span><span class="nxs-mt">' + esc(l.moduleTitle || 'Sem módulo') + '</span></div>'; }
+      const s = statusOf(l.id), on = current && current.id === l.id;
+      html += '<button data-i="' + i + '" ' + (on ? 'aria-current="true"' : '') + ' ' + (P.choiceNav === false && !on ? 'disabled' : '') + ' class="nxs-aul' + (on ? ' on' : '') + '">' +
+        '<span class="an">Aula ' + (i + 1) + ' · ' + LABEL[l.type] + (l.duration ? ' · ' + l.duration + ' min' : '') + '</span><span class="flex items-start gap-2"><b class="flex-1">' + esc(l.title) + '</b><span class="text-xs ' + s.cls + '" title="' + s.label + '">' + s.icon + '</span></span></button>';
+      const st = on && STEPS[l.id];
+      if (st) html += '<div class="nxs-steps" role="list">' + st.map((x) => '<button role="listitem" class="nxs-stp' + (x.done ? ' done' : '') + (x.cur ? ' cur' : '') + '" data-step="' + x.i + '" ' + (x.lock && !x.cur ? 'disabled title="Conclua as etapas anteriores"' : '') + ' aria-current="' + (x.cur ? 'step' : 'false') + '">' +
+        '<i>' + (x.done && !x.cur ? '✓' : x.kind === 'video' ? '▶' : x.kind === 'atividade' ? '◎' : x.kind === 'fim' ? '★' : '•') + '</i><span class="sl">' + esc(x.label) + '</span>' + (x.dur ? '<em>' + Math.floor(x.dur / 60) + ':' + String(x.dur % 60).padStart(2, '0') + '</em>' : '') + '</button>').join('') + '</div>';
     });
-    el.innerHTML = html || '<p class="px-3 py-6 text-center text-xs text-slate-400">Este curso ainda não tem aulas.</p>';
+    el.innerHTML = html || '<p class="px-3 py-6 text-center text-xs opacity-60">Este curso ainda não tem aulas.</p>';
     el.querySelectorAll('button[data-i]').forEach((b) => b.onclick = () => { const l = lessons[Number(b.dataset.i)]; if (l && l !== current) switchTo(l); });
+    el.querySelectorAll('button[data-step]').forEach((b) => b.onclick = () => { try { frame.contentWindow.postMessage({ type: 'scormhub:goto', lessonId: current.id, i: Number(b.dataset.step) }, location.origin); } catch (e) {} if (window.innerWidth < 1024) $('#side').classList.add('hidden'); });
     $('#lessonCount').textContent = lessons.length + (lessons.length === 1 ? ' aula' : ' aulas');
+    const sp = $('#sideProg'); if (sp) sp.textContent = ((CFG.rollup && CFG.rollup.progress) || 0) + '% concluído';
   }
   function updateLocalStatus() {
     if (!session || !current) return;
@@ -297,12 +310,12 @@
   function renderNav() {
     const i = idx(); $('#prevBtn').disabled = i <= 0; $('#nextBtn').disabled = i >= lessons.length - 1;
     const hide = P.showPrevNext === false || lessons.length < 2;
-    ['#prevBtn', '#nextBtn'].forEach((s) => $(s).classList.toggle('sm:inline-flex', !hide));
+    ['#prevBtn', '#nextBtn'].forEach((s) => { $(s).classList.remove('hidden'); $(s).style.display = hide ? 'none' : ''; });
   }
   function renderEntry() {
     const e = session && session.entry; const el = $('#entryInfo');
     el.textContent = !e ? '—' : e === 'ab-initio' ? 'Início (ab-initio)' : e === 'resume' ? 'Retomada (resume)' : 'Continuação';
-    el.className = 'chip ' + (e === 'resume' ? 'bg-brand-50 text-brand-700 dark:bg-brand-600/20 dark:text-brand-100' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300');
+    el.className = 'nxs-chip';
     $('#attemptInfo').textContent = '#' + (CFG.attempt || 1) + (CFG.dueAt ? ' · prazo ' + new Date(CFG.dueAt).toLocaleDateString('pt-BR') : '');
   }
   function renderSuspend() {
@@ -331,7 +344,7 @@
   window.addEventListener('beforeunload', () => { if (session && session.state === 'running') beacon(true); });
   setInterval(() => { if (session && session.state === 'running' && session.dirty) persist(false); }, (P.autoCommitSeconds || 60) * 1000);
 
-  if (P.showTree === false || lessons.length < 2) $('#side').classList.add('hidden');
+  if (P.showTree === false) $('#side').classList.add('hidden');
   if (window.innerWidth < 1024) $('#side').classList.add('hidden');
   if (CFG.mode !== 'normal') $('#consoleBtn').classList.remove('hidden');
   renderList(); renderProgress();

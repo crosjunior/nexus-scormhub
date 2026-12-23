@@ -83,6 +83,8 @@
     m.appendChild(close);
     if (title) m.appendChild(el('p', 'nx-vmodal-title', title));
     m.querySelector('.nx-vmodal-box').appendChild(v); // move o mesmo vídeo (mantém o tempo e o som)
+    // O player da plataforma expande este quadro para a janela inteira (cobre também o menu lateral)
+    try { if (window.parent !== window) window.parent.postMessage({ type: 'scormhub:fullscreen', on: true }, location.origin); } catch (e) {}
     document.body.appendChild(m); document.body.style.overflow = 'hidden';
     requestAnimationFrame(function () { m.classList.add('on'); });
     if (playing) v.play().catch(function () {});
@@ -91,11 +93,13 @@
       var p = !v.paused; frame.appendChild(v); if (p) v.play().catch(function () {});
       m.classList.remove('on'); document.body.style.overflow = ''; setTimeout(function () { m.remove(); }, 250);
       removeEventListener('keydown', key); if (last && last.focus) last.focus();
+      try { if (window.parent !== window) window.parent.postMessage({ type: 'scormhub:fullscreen', on: false }, location.origin); } catch (e) {}
+      setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 60);
     }
     function key(e) { if (e.key === 'Escape') done(); if (e.key === 'Tab') { e.preventDefault(); close.focus(); } }
     close.onclick = done; m.addEventListener('click', function (e) { if (e.target === m || e.target.classList.contains('nx-vmodal-box')) done(); });
     addEventListener('keydown', key);
   }
 
-  window.NexusFX = { celebrate: celebrate, miss: miss, confetti: confetti, videoStage: videoStage, encourage: function () { return TRY[Math.floor(Math.random() * TRY.length)]; } };
+  window.NexusFX = { openModal: openModal, celebrate: celebrate, miss: miss, confetti: confetti, videoStage: videoStage, encourage: function () { return TRY[Math.floor(Math.random() * TRY.length)]; } };
 })();
