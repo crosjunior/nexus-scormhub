@@ -297,6 +297,7 @@ r.put('/api/settings', ...R('settings', async (req, res) => {
   if (req.body.brand) {
     const b = { ...(await C.getBrand()), ...req.body.brand };
     if (b.color && !/^#[0-9a-f]{6}$/i.test(b.color)) throw new Error('Cor inválida (use #RRGGBB)');
+    for (const k of ['logoUrl', 'bannerUrl']) { if (b[k] && !/^(https:\/\/|\/media-file\/)/.test(b[k])) throw new Error('Use um link https:// para a imagem'); b[k] = b[k] ? String(b[k]).slice(0, 1000) : ''; }
     await C.setSetting('brand', b); await logEvent('settings', 'Identidade visual atualizada', { user: req.user.name });
   }
   if (req.body.lms) await C.setSetting('lms', { ...(await C.getSetting('lms', {})), ...req.body.lms });

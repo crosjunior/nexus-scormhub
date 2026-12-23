@@ -1,7 +1,7 @@
 // Administração: integrações (IA, e-mail, webhooks, API/LRS), configurações (marca, usuários e papéis, conta),
 // acessibilidade e dispatch.
 import React, { useEffect, useState } from 'react';
-import { api, download, useApp, Link, useLoad, Icon, Spinner, Card, PageHeader, Badge, Empty, Loading, Field, Toggle, Tabs, Table, Select, Modal, fmtDate, copy, brandCss } from '../lib';
+import { api, download, useApp, Link, useLoad, Icon, Spinner, Card, PageHeader, Badge, Empty, Loading, Field, Toggle, Tabs, Table, Select, Modal, fmtDate, copy, brandCss, uploadMedia } from '../lib';
 
 // ---------- acessibilidade ----------
 export function loadA11y() { try { return JSON.parse(localStorage.getItem('sh_a11y') || '{}'); } catch { return {}; } }
@@ -145,8 +145,10 @@ function Brand() {
       <Field label="Subtítulo"><input className="input" {...v('subtitle')} placeholder="LMS & SCORM Studio" /></Field><Field label="Iniciais (ícone)"><input className="input" maxLength={3} {...v('initials')} /></Field>
       <Field label="Cor da marca" hint="Gera toda a paleta (botões, destaques, player, certificado)"><div className="flex gap-2"><input type="color" className="h-10 w-14 cursor-pointer rounded-lg border border-slate-200 dark:border-slate-700" value={b.color} onChange={(e) => setB({ ...b, color: e.target.value })} /><input className="input font-mono" {...v('color')} /></div></Field>
       <Field label="Frase da tela de login"><input className="input" {...v('tagline')} /></Field></div>
+    <ImageField label="Logo da empresa de EAD" hint="Quadrado 1:1 — 1080×1080 px, até 5 MB. Imagens maiores ou não quadradas abrem a ferramenta de corte e zoom." value={b.logoUrl} onChange={(x) => setB({ ...b, logoUrl: x })} kind="logo" />
+    <ImageField label="Banner das aulas" hint="Exibido no topo das aulas e do portal do aluno. Recomendado 1920×480 px (4:1), até 5 MB — reduzimos automaticamente se for maior." value={b.bannerUrl} onChange={(x) => setB({ ...b, bannerUrl: x })} kind="banner" />
     <button className="btn-primary" onClick={save}>Salvar identidade</button></Card>
-    <Card className="overflow-hidden lg:col-span-5"><div className="bg-brand-600 p-6 text-white"><div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-white/15 font-bold">{b.initials}</span><span><span className="block font-bold">{b.logoText || b.name}</span><span className="block text-xs text-white/70">{b.subtitle}</span></span></div></div>
+    <Card className="overflow-hidden lg:col-span-5"><div className="bg-brand-600 bg-cover bg-center p-6 text-white" style={b.bannerUrl ? { backgroundImage: `linear-gradient(100deg,rgb(var(--brand-900)/.92),rgb(var(--brand-600)/.4)),url(${JSON.stringify(b.bannerUrl)})` } : undefined}><div className="flex items-center gap-3">{b.logoUrl ? <img src={b.logoUrl} alt="" className="h-12 w-12 rounded-xl bg-white object-contain p-1" /> : <span className="grid h-10 w-10 place-items-center rounded-xl bg-white/15 font-bold">{b.initials}</span>}<span><span className="block font-bold">{b.logoText || b.name}</span><span className="block text-xs text-white/70">{b.subtitle}</span></span></div></div>
       <div className="space-y-3 p-6"><div className="flex flex-wrap gap-1.5">{[50, 100, 200, 300, 400, 500, 600, 700, 800, 900].map((n) => <span key={n} className={`h-8 w-8 rounded-lg bg-brand-${n}`} title={'brand-' + n} />)}</div><div className="flex gap-2"><button className="btn-primary">Botão</button><span className="chip bg-brand-50 text-brand-700 ring-1 ring-brand-500/20">Etiqueta</span></div></div></Card></div>;
 }
 function Users() {
@@ -185,4 +187,63 @@ export function Dispatches() {
       <Field label="Curso *"><Select value={nd.courseId} onChange={(v) => setNd({ ...nd, courseId: v })} placeholder="Escolha" options={(courses.data || []).map((c) => [c.id, c.title])} /></Field><Field label="Destino (cliente / LMS)"><input className="input" value={nd.destination} onChange={(e) => setNd({ ...nd, destination: e.target.value })} /></Field>
       <div className="grid grid-cols-2 gap-3"><Field label="Limite de matrículas (0 = sem limite)"><input className="input" type="number" min="0" value={nd.regCap} onChange={(e) => setNd({ ...nd, regCap: e.target.value })} /></Field><Field label="Expira em"><input className="input" type="date" value={nd.expiresAt} onChange={(e) => setNd({ ...nd, expiresAt: e.target.value })} /></Field></div></div></Modal>}
   </>;
+}
+
+// ---------- imagens da marca: upload (com corte/zoom para o logo) ou link ----------
+const MAX_BYTES = 5 * 1024 * 1024;
+const loadImg = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('Não foi possível ler a imagem')); i.src = src; });
+const toBlob = (canvas, type, q) => new Promise((ok) => canvas.toBlob(ok, type, q));
+async function encodeUnder(canvas, preferPng) {
+  if (preferPng) { const b = await toBlob(canvas, 'image/png'); if (b && b.size <= MAX_BYTES) return b; }
+  for (const q of [0.92, 0.85, 0.75, 0.6]) { const b = await toBlob(canvas, 'image/webp', q) || await toBlob(canvas, 'image/jpeg', q); if (b && b.size <= MAX_BYTES) return b; }
+  return toBlob(canvas, 'image/jpeg', 0.5);
+}
+function ImageField({ label, hint, value, onChange, kind }) {
+  const { toast, user } = useApp(); const [busy, setBusy] = useState(false); const [crop, setCrop] = useState(null); const [link, setLink] = useState(''); const inp = React.useRef();
+  const send = async (blob, name) => { setBusy(true); try { const f = new File([blob], name, { type: blob.type }); const url = await uploadMedia(f, user.uploads); onChange(url); toast('Imagem enviada — clique em Salvar identidade'); } catch (x) { toast(x.message, true); } setBusy(false); };
+  const pick = async (file) => {
+    if (!/^image\//.test(file.type)) return toast('Escolha um arquivo de imagem', true);
+    const url = URL.createObjectURL(file); const img = await loadImg(url);
+    if (kind === 'logo') {
+      if (img.naturalWidth === 1080 && img.naturalHeight === 1080 && file.size <= MAX_BYTES) return send(file, file.name);
+      return setCrop({ img, url, name: file.name, png: file.type === 'image/png' });
+    }
+    // banner: reduz para no máximo 1920 px de largura e 5 MB
+    if (img.naturalWidth <= 1920 && file.size <= MAX_BYTES) return send(file, file.name);
+    const sc = Math.min(1, 1920 / img.naturalWidth); const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); send(await encodeUnder(c, false), file.name.replace(/\.\w+$/, '') + '.webp');
+  };
+  return <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"><p className="label">{label}</p>
+    <div className="flex flex-wrap items-center gap-4">
+      <div className={'grid shrink-0 place-items-center overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 ' + (kind === 'logo' ? 'h-20 w-20' : 'h-20 w-56')}>{value ? <img src={value} alt="" className={'h-full w-full ' + (kind === 'logo' ? 'object-contain' : 'object-cover')} /> : <Icon n="layers" className="h-6 w-6 text-slate-400" />}</div>
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex flex-wrap gap-2"><input ref={inp} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden onChange={(e) => { e.target.files[0] && pick(e.target.files[0]); e.target.value = ''; }} />
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => inp.current.click()}>{busy ? <Spinner /> : <Icon n="upload" />}Enviar imagem</button>{value && <button type="button" className="btn-ghost text-rose-600" onClick={() => onChange('')}>Remover</button>}</div>
+        <div className="flex gap-2"><input className="input py-1.5 text-xs" placeholder="ou cole um link https://" value={link} onChange={(e) => setLink(e.target.value)} /><button type="button" className="btn-secondary" disabled={!/^https:\/\//.test(link)} onClick={async () => { try { await loadImg(link); onChange(link); setLink(''); } catch { toast('Não foi possível abrir a imagem desse link', true); } }}>Usar link</button></div>
+      </div></div>
+    <p className="mt-2 text-[11px] text-slate-500">{hint}</p>
+    {crop && <Cropper data={crop} onClose={() => { URL.revokeObjectURL(crop.url); setCrop(null); }} onDone={async (blob) => { URL.revokeObjectURL(crop.url); setCrop(null); await send(blob, crop.name.replace(/\.\w+$/, '') + (blob.type === 'image/png' ? '.png' : '.webp')); }} />}
+  </div>;
+}
+// Corte 1:1 com zoom e arraste; gera 1080×1080
+function Cropper({ data, onClose, onDone }) {
+  const VIEW = 320; const { img } = data;
+  const minZ = Math.max(VIEW / img.naturalWidth, VIEW / img.naturalHeight);
+  const [z, setZ] = useState(minZ); const [pos, setPos] = useState({ x: (VIEW - img.naturalWidth * minZ) / 2, y: (VIEW - img.naturalHeight * minZ) / 2 });
+  const [busy, setBusy] = useState(false); const drag = React.useRef(null);
+  const clamp = (p, zz) => ({ x: Math.min(0, Math.max(VIEW - img.naturalWidth * zz, p.x)), y: Math.min(0, Math.max(VIEW - img.naturalHeight * zz, p.y)) });
+  const zoom = (nz) => { nz = Math.max(minZ, Math.min(minZ * 6, nz)); const cx = VIEW / 2, cy = VIEW / 2; setPos(clamp({ x: cx - (cx - pos.x) * nz / z, y: cy - (cy - pos.y) * nz / z }, nz)); setZ(nz); };
+  const down = (e) => { drag.current = { x: e.clientX, y: e.clientY, p: pos }; e.currentTarget.setPointerCapture(e.pointerId); };
+  const move = (e) => { if (!drag.current) return; setPos(clamp({ x: drag.current.p.x + e.clientX - drag.current.x, y: drag.current.p.y + e.clientY - drag.current.y }, z)); };
+  const key = (e) => { const d = 10; const m = { ArrowLeft: [d, 0], ArrowRight: [-d, 0], ArrowUp: [0, d], ArrowDown: [0, -d] }[e.key]; if (m) { e.preventDefault(); setPos(clamp({ x: pos.x + m[0], y: pos.y + m[1] }, z)); } if (e.key === '+') zoom(z * 1.1); if (e.key === '-') zoom(z / 1.1); };
+  const done = async () => { setBusy(true); const c = document.createElement('canvas'); c.width = c.height = 1080; const k = 1080 / VIEW; const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, pos.x * k, pos.y * k, img.naturalWidth * z * k, img.naturalHeight * z * k); onDone(await encodeUnder(c, data.png)); };
+  return <Modal title="Ajustar logo" subtitle="Arraste para posicionar e use o zoom. Resultado: 1080×1080 px (1:1)." onClose={onClose} footer={<><button className="btn-ghost" onClick={onClose}>Cancelar</button><button className="btn-primary" disabled={busy} onClick={done}>{busy ? <Spinner /> : 'Aplicar corte'}</button></>}>
+    <div className="flex flex-col items-center gap-4">
+      <div tabIndex={0} onKeyDown={key} onPointerDown={down} onPointerMove={move} onPointerUp={() => (drag.current = null)} onWheel={(e) => zoom(z * (e.deltaY < 0 ? 1.06 : 0.94))} aria-label="Área de corte: arraste ou use as setas; + e - para zoom"
+        className="relative cursor-move touch-none select-none overflow-hidden rounded-2xl bg-[conic-gradient(#e2e8f0_25%,#fff_0_50%,#e2e8f0_0_75%,#fff_0)] bg-[length:20px_20px] ring-2 ring-brand-500" style={{ width: VIEW, height: VIEW }}>
+        <img src={data.url} alt="" draggable={false} className="pointer-events-none absolute max-w-none" style={{ left: pos.x, top: pos.y, width: img.naturalWidth * z, height: img.naturalHeight * z }} />
+      </div>
+      <label className="flex w-full max-w-xs items-center gap-3 text-xs font-semibold"><span>Zoom</span><input type="range" className="flex-1 accent-[rgb(var(--brand-600))]" min={minZ} max={minZ * 6} step={minZ / 100} value={z} onChange={(e) => zoom(Number(e.target.value))} /></label>
+      <p className="text-[11px] text-slate-500">Original: {img.naturalWidth}×{img.naturalHeight} px</p>
+    </div></Modal>;
 }

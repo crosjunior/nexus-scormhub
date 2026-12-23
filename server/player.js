@@ -14,11 +14,12 @@ const FONTS = '<link rel="preconnect" href="https://fonts.googleapis.com"><link 
 // Preferências de acessibilidade guardadas no navegador (as mesmas do painel)
 const A11Y_BOOT = `<script>(function(){try{var p=JSON.parse(localStorage.getItem('sh_a11y')||'{}');var h=document.documentElement;if(p.dark||(p.dark==null&&matchMedia('(prefers-color-scheme: dark)').matches))h.classList.add('dark');if(p.contrast)h.classList.add('high-contrast');if(p.dyslexic)h.classList.add('font-dyslexic');if(p.underline)h.classList.add('underline-links');}catch(e){}})();</script>`;
 const head = (brand, title) => `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — ${esc(brand.name)}</title>${FONTS}<link rel="stylesheet" href="/assets/app.css"><style>${brandVars(brand.color)}</style>${A11Y_BOOT}`;
-const logo = (brand) => `<div class="flex items-center gap-2.5"><span class="grid h-9 w-9 place-items-center rounded-xl bg-brand-600 text-sm font-bold text-white">${esc(brand.initials)}</span><span class="leading-tight"><span class="block text-sm font-bold">${esc(brand.logoText || brand.name)}</span>${brand.subtitle ? `<span class="block text-[11px] text-slate-500 dark:text-slate-400">${esc(brand.subtitle)}</span>` : ''}</span></div>`;
+const logo = (brand) => `<div class="flex items-center gap-2.5">${brand.logoUrl ? `<img src="${esc(brand.logoUrl)}" alt="" class="h-10 w-10 rounded-xl object-contain">` : `<span class="grid h-9 w-9 place-items-center rounded-xl bg-brand-600 text-sm font-bold text-white">${esc(brand.initials)}</span>`}<span class="leading-tight"><span class="block text-sm font-bold">${esc(brand.logoText || brand.name)}</span>${brand.subtitle ? `<span class="block text-[11px] text-slate-500 dark:text-slate-400">${esc(brand.subtitle)}</span>` : ''}</span></div>`;
 
 function pageShell(brand, title, body, { wide = false } = {}) {
   return `<!doctype html><html lang="pt-BR"><head>${head(brand, title)}</head><body class="min-h-screen">
 <header class="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 hc-surface"><div class="mx-auto flex h-16 ${wide ? 'max-w-5xl' : 'max-w-xl'} items-center px-5">${logo(brand)}</div></header>
+${wide && brand.bannerUrl ? `<div class="mx-auto mt-6 max-w-5xl px-5"><div class="h-36 rounded-3xl bg-cover bg-center shadow-sm sm:h-48" style="background-image:url(${esc(JSON.stringify(brand.bannerUrl))})" role="img" aria-label="Banner"></div></div>` : ''}
 <main class="mx-auto ${wide ? 'max-w-5xl' : 'max-w-xl'} px-5 py-8"><div class="${wide ? '' : 'card hc-surface p-6'}"><h1 class="text-2xl font-bold tracking-tight">${esc(title)}</h1><div class="mt-4">${body}</div></div></main></body></html>`;
 }
 

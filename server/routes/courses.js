@@ -163,7 +163,7 @@ r.delete('/api/lessons/:id', ...R('courses', async (req, res) => { await exec('D
 // ---------- pacotes ----------
 r.get('/api/packages', ...R('courses', async (req, res) => {
   const rows = await many('SELECT p.id,p.title,p.standard,p.version,p.structure,p.created_at,(SELECT COUNT(*) FROM scorm_lessons l WHERE l.package_id=p.id) uses FROM scorm_packages p ORDER BY p.created_at DESC');
-  res.json(rows.map((p) => { const s = json(p.structure, {}); delete p.structure; return { ...p, scos: (s.scos || []).map((x) => ({ id: x.id, title: x.title })) }; }));
+  res.json(rows.map((p) => { const s = json(p.structure, {}); delete p.structure; return { ...p, layoutSupported: !!s.layoutSupported, scos: (s.scos || []).map((x) => ({ id: x.id, title: x.title, layout: !!x.layout })) }; }));
 }));
 r.get('/api/packages/:id', ...R('courses', async (req, res) => {
   const p = await L.getPackage(req.params.id); if (!p) throw notFound('Pacote não encontrado');
@@ -175,6 +175,24 @@ r.put('/api/packages/:id', ...R('courses', async (req, res) => {
   if (req.body.move_regs) await exec('UPDATE scorm_packages SET move_regs=? WHERE id=?', req.body.move_regs, req.params.id);
   if (req.body.title) await exec('UPDATE scorm_packages SET title=? WHERE id=?', req.body.title, req.params.id);
   L.pkgCache.delete(req.params.id); res.json({ ok: true });
+}));
+// Reanalisa um pacote já importado para ver se ele traz dados de aula (layout da plataforma)
+r.post('/api/packages/:id/detect-layout', ...R('courses', async (req, res) => {
+  const p = await L.getPackage(req.params.id); if (!p) throw notFound('Pacote não encontrado');
+  const { detectLayoutData } = require('../layout-page');
+  const base = `${p.prefix}/v${p.version}/`;
+  let found = 0;
+  for (const sco of p.structure.scos || []) {
+    if (!sco.href || /^https?:/i.test(sco.href)) continue;
+    const lay = await detectLayoutData((rel) => storage.readFile(base + rel), sco.href);
+    if (lay) { sco.layout = lay; found++; } else delete sco.layout;
+  }
+  p.structure.layoutSupported = found > 0;
+  await exec('UPDATE scorm_packages SET structure=? WHERE id=?', JSON.stringify(p.structure), p.id);
+  await exec('UPDATE scorm_package_versions SET structure=? WHERE package_id=? AND version=?', JSON.stringify(p.structure), p.id, p.version);
+  L.pkgCache.delete(p.id);
+  if (found && req.body.apply) for (const l of await many('SELECT id,content FROM scorm_lessons WHERE package_id=?', p.id)) await exec('UPDATE scorm_lessons SET content=? WHERE id=?', JSON.stringify({ ...json(l.content, {}), layout: req.body.apply === 'package' ? 'package' : 'platform' }), l.id);
+  res.json({ layoutSupported: found > 0, scos: found });
 }));
 r.get('/api/packages/:id/manifest', ...R('courses', async (req, res) => {
   const p = await L.getPackage(req.params.id); if (!p) throw notFound();
@@ -254,6 +272,14 @@ r.get('/content/:pid/:ver/*file', wrap(async (req, res) => {
   if (rel.split('/').includes('..') || !/^[\w-]+$/.test(req.params.pid)) return res.status(400).send('Caminho inválido');
   const p = await L.getPackage(req.params.pid);
   const prefix = p ? p.prefix : `courses/${req.params.pid}`;
+  // Layout padrão da plataforma (gerado; fica na pasta do SCO para os caminhos relativos funcionarem)
+  if (p && rel.endsWith('__nexus.html')) {
+    const st = ver === p.version ? p.structure : await L.packageVersionStructure(p.id, ver);
+    const sco = (st?.scos || []).find((x) => x.id === req.query.s) || (st?.scos || []).find((x) => x.layout);
+    if (!sco?.layout) return res.status(404).send('Esta aula não tem dados para o layout da plataforma');
+    const { layoutHtml } = require('../layout-page');
+    return res.set('Cache-Control', 'no-store').type('html').send(layoutHtml(await C.getBrand(), { std: p.standard, layout: sco.layout, lessonId: String(req.query.l || '') }));
+  }
   try { await storage.serve(res, `${prefix}/v${ver}/${rel}`); }
   catch (e) { res.status(e.status || 500).send(e.status === 404 ? 'Arquivo não encontrado' : 'Erro ao carregar conteúdo'); }
 }));

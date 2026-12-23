@@ -55,7 +55,7 @@ function CourseFields({ f, set, meta }) {
     </div>
     <div className="rounded-xl border border-slate-200 px-4 py-2 dark:border-slate-700">
       <Toggle checked={!!f.certificate} onChange={(x) => set({ ...f, certificate: x })} label="Emitir certificado" hint="Emitido automaticamente quando o participante conclui e é aprovado." />
-      {f.certificate && <Field label="Validade do certificado (meses)" hint="0 = sem validade. Com validade, o certificado vence e o participante precisa se recertificar." className="pb-3"><input className="input max-w-[160px]" type="number" min="0" {...v('cert_validity_months')} /></Field>}
+      {!!f.certificate && <Field label="Validade do certificado (meses)" hint="0 = sem validade. Com validade, o certificado vence e o participante precisa se recertificar." className="pb-3"><input className="input max-w-[160px]" type="number" min="0" {...v('cert_validity_months')} /></Field>}
     </div>
   </div>;
 }
@@ -129,16 +129,16 @@ function Structure({ c, reload, onAdd, onEdit, onImport }) {
   return <div className="grid gap-6 xl:grid-cols-12">
     <div className="space-y-4 xl:col-span-9">
       {groups.map((g, gi) => <Card key={g.m?.id || 'root' + gi} className="overflow-hidden">
-        {c.use_modules && <div className="flex items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3 dark:border-slate-800 dark:bg-slate-800/40"><span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-600 text-xs font-bold text-white">{gi + 1}</span><h3 className="min-w-0 flex-1 truncate font-semibold">{g.m.title}</h3><span className="text-xs text-slate-500">{g.lessons.length} aula(s)</span>
+        {!!c.use_modules && <div className="flex items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3 dark:border-slate-800 dark:bg-slate-800/40"><span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-600 text-xs font-bold text-white">{gi + 1}</span><h3 className="min-w-0 flex-1 truncate font-semibold">{g.m.title}</h3><span className="text-xs text-slate-500">{g.lessons.length} aula(s)</span>
           {edit && g.m.id && <span className="flex gap-1"><button className="btn-ghost px-1.5" title="Subir módulo" onClick={() => moveModule(gi, -1)}><Icon n="up" /></button><button className="btn-ghost px-1.5" title="Descer módulo" onClick={() => moveModule(gi, 1)}><Icon n="down" /></button><button className="btn-ghost px-1.5" title="Renomear" onClick={() => renameModule(g.m)}><Icon n="edit" /></button><button className="btn-ghost px-1.5 text-rose-600" title="Excluir módulo" onClick={() => delModule(g.m, g.lessons.length)}><Icon n="trash" /></button></span>}</div>}
         {g.lessons.length ? <ul className="divide-y divide-slate-200 dark:divide-slate-800">{g.lessons.map((l, li) => <li key={l.id} className="flex items-center gap-3 px-5 py-3 text-sm">
           <span className="w-6 text-center text-xs font-semibold text-slate-400">{li + 1}</span>
-          <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{l.title}</span><span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500"><TypeTag t={l.type} />{l.duration_min ? <span>{l.duration_min} min</span> : null}{!l.required && <span className="chip bg-slate-100 text-slate-500 dark:bg-slate-800">opcional</span>}{l.packageTitle && <span className="truncate">pacote {l.packageTitle} · v{l.packageVersion}</span>}{l.type === 'quiz' && <span>{(l.content.questions || []).length} questão(ões)</span>}{l.max_attempts ? <span>{l.max_attempts} tentativa(s)</span> : null}</span></span>
+          <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{l.title}</span><span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500"><TypeTag t={l.type} />{l.duration_min ? <span>{l.duration_min} min</span> : null}{!l.required && <span className="chip bg-slate-100 text-slate-500 dark:bg-slate-800">opcional</span>}{l.packageTitle && <span className="truncate">pacote {l.packageTitle} · v{l.packageVersion}</span>}{SCORM.includes(l.type) && l.content?.layout === 'platform' && l.hasLayoutData && <span className="chip bg-brand-50 text-brand-700 dark:bg-brand-600/20 dark:text-brand-100">layout da plataforma</span>}{l.type === 'quiz' && <span>{(l.content.questions || []).length} questão(ões)</span>}{l.max_attempts ? <span>{l.max_attempts} tentativa(s)</span> : null}</span></span>
           {edit && <span className="flex gap-1"><button className="btn-ghost px-1.5" title="Subir" onClick={() => moveLesson(gi, li, -1)}><Icon n="up" /></button><button className="btn-ghost px-1.5" title="Descer" onClick={() => moveLesson(gi, li, 1)}><Icon n="down" /></button><button className="btn-ghost px-1.5" title="Editar aula" onClick={() => onEdit(l)}><Icon n="edit" /></button><button className="btn-ghost px-1.5 text-rose-600" title="Excluir aula" onClick={() => delLesson(l)}><Icon n="trash" /></button></span>}
         </li>)}</ul> : <p className="px-5 py-6 text-center text-xs text-slate-400">Nenhuma aula {c.use_modules ? 'neste módulo' : 'ainda'}.</p>}
         {edit && (g.m?.id || !c.use_modules) && <div className="flex flex-wrap gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800"><button className="btn-secondary" onClick={() => onAdd(g.m?.id || null)}><Icon n="plus" />Adicionar aula</button><button className="btn-ghost" onClick={() => onImport(g.m?.id || null)}><Icon n="upload" />Importar SCORM ZIP aqui</button></div>}
       </Card>)}
-      {edit && c.use_modules && <button className="btn-secondary w-full border-dashed py-3" onClick={addModule}><Icon n="plus" />Adicionar módulo</button>}
+      {edit && !!c.use_modules && <button className="btn-secondary w-full border-dashed py-3" onClick={addModule}><Icon n="plus" />Adicionar módulo</button>}
     </div>
     <aside className="space-y-4 xl:col-span-3"><Card className="p-5"><h3 className="text-sm font-semibold">Organização</h3>
       {edit && <Toggle checked={!!c.use_modules} onChange={toggleModules} label="Organizar em módulos" hint="Opcional: agrupa aulas por tema." />}
@@ -195,11 +195,14 @@ function EnrollModal({ course, onClose, onDone }) {
 
 function Packages({ c, reload, onImport }) {
   const { toast, can } = useApp();
+  const relayout = async (p, apply) => { try { const r = await api(`/api/packages/${p.id}/detect-layout`, { method: 'POST', body: { apply } }); toast(apply ? (r.layoutSupported ? 'Layout aplicado às aulas do pacote' : 'Pacote sem dados para o layout da plataforma') : r.layoutSupported ? 'Pacote compatível com o layout da plataforma' : 'Pacote sem dados para o layout da plataforma', !r.layoutSupported && !!apply); reload(); } catch (x) { toast(x.message, true); } };
   const setMove = async (p, v) => { await api('/api/packages/' + p.id, { method: 'PUT', body: { move_regs: v } }); toast('Política de versões salva'); reload(); };
   if (!c.packages.length) return <Card><Empty title="Este curso não usa pacotes SCORM" icon="layers">Aulas em vídeo, PDF, teste e tarefa não precisam de pacote.</Empty></Card>;
   return <div className="space-y-4">{c.packages.map((p) => <Card key={p.id} className="p-5">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold">{p.title}</h3><p className="mt-0.5 text-xs text-slate-500">{LESSON_TYPES[p.standard] || p.standard} · versão {p.version} · {p.fileCount || '?'} arquivos · manifesto {p.manifestFile}</p></div>
       <div className="flex flex-wrap gap-2"><a className="btn-secondary" href={`/api/packages/${p.id}/manifest`} target="_blank" rel="noreferrer">Ver manifesto</a><button className="btn-secondary" onClick={() => download(`/api/packages/${p.id}/export`, null, 'pacote.zip').catch((e) => toast(e.message, true))}><Icon n="dl" />Exportar ZIP</button>{can('import') && <button className="btn-primary" onClick={onImport}><Icon n="upload" />Nova versão</button>}</div></div>
+    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">{p.layoutSupported ? <span className="chip bg-emerald-100 text-emerald-700">Compatível com o layout da plataforma</span> : <span className="chip bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">Só layout original</span>}
+      {can('courses') && <><button className="btn-ghost text-xs" onClick={() => relayout(p)}>Reanalisar pacote</button>{p.layoutSupported && <><button className="btn-secondary text-xs" onClick={() => relayout(p, 'platform')}>Usar layout da plataforma em todas as aulas</button><button className="btn-ghost text-xs" onClick={() => relayout(p, 'package')}>Voltar ao layout original</button></>}</>}</div>
     {p.warnings?.length > 0 && <ul className="mt-3 list-disc pl-5 text-xs text-amber-700">{p.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
     <Field label="Ao publicar nova versão, matrículas existentes…" className="mt-4 max-w-md"><Select value={p.move_regs} onChange={(v) => setMove(p, v)} options={[['always', 'Passam para a nova versão (padrão)'], ['never', 'Continuam na versão em que começaram']]} /></Field>
   </Card>)}</div>;
@@ -230,7 +233,7 @@ function LessonModal({ course, lesson, defaults, onClose, onDone }) {
       <div className="grid gap-4 sm:grid-cols-6">
         <Field label="Título da aula *" className="sm:col-span-4"><input className="input" value={f.title} onChange={(e) => set({ ...f, title: e.target.value })} /></Field>
         <Field label="Duração (min)" className="sm:col-span-2"><input className="input" type="number" min="0" value={f.duration_min || ''} onChange={(e) => set({ ...f, duration_min: e.target.value })} /></Field>
-        {course.use_modules && <Field label="Módulo" className="sm:col-span-4"><Select value={f.module_id} onChange={(v) => set({ ...f, module_id: v })} options={course.modules.map((m) => [m.id, m.title])} /></Field>}
+        {!!course.use_modules && <Field label="Módulo" className="sm:col-span-4"><Select value={f.module_id} onChange={(v) => set({ ...f, module_id: v })} options={course.modules.map((m) => [m.id, m.title])} /></Field>}
         <div className="flex items-end sm:col-span-2"><Toggle checked={!!f.required} onChange={(v) => set({ ...f, required: v })} label="Obrigatória" /></div>
       </div>
       {(f.type === 'video' || f.type === 'pdf') && <div className="space-y-2"><Field label={f.type === 'video' ? 'Link do vídeo (YouTube, Vimeo ou arquivo .mp4)' : 'Link do PDF'}><input className="input" value={f.url || ''} onChange={(e) => set({ ...f, url: e.target.value })} placeholder="https://" /></Field>
@@ -238,6 +241,8 @@ function LessonModal({ course, lesson, defaults, onClose, onDone }) {
         {f.type === 'video' && <Field label="Descrição (opcional)"><textarea className="input" value={c.description || ''} onChange={(e) => setC({ description: e.target.value })} /></Field>}</div>}
       {f.type === 'task' && <Field label="Instruções da tarefa" hint="O participante envia texto e/ou link; a entrega vai para a fila de correção."><textarea className="input min-h-[140px]" value={c.instructions || ''} onChange={(e) => setC({ instructions: e.target.value })} /></Field>}
       {f.type === 'quiz' && <QuizEditor content={c} setContent={(x) => set({ ...f, content: x })} passingDefault={course.passing_score} attempts={f.max_attempts} setAttempts={(v) => set({ ...f, max_attempts: v })} />}
+      {SCORM.includes(f.type) && (pkg?.scos.find((x) => x.id === f.sco_id)?.layout ? <Field label="Layout de visualização"><Select value={c.layout || 'package'} onChange={(v) => setC({ layout: v })} options={[['platform', 'Layout padrão da plataforma'], ['package', 'Layout original do pacote']]} /></Field>
+        : f.sco_id && pkg && <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-800/60">Este pacote não traz os dados da aula num formato que a plataforma lê; a aula usa o layout original. Se o pacote foi importado antes desta versão, use Pacotes › Reanalisar.</p>)}
       {SCORM.includes(f.type) && <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Pacote"><Select value={f.package_id || ''} onChange={(v) => set({ ...f, package_id: v, sco_id: '' })} placeholder={pk.data?.length ? 'Escolha um pacote importado' : 'Nenhum pacote — use “Importar SCORM ZIP aqui”'} options={(pk.data || []).filter((p) => p.standard === f.type || (f.type.startsWith('scorm') && p.standard.startsWith('scorm'))).map((p) => [p.id, `${p.title} (v${p.version})`])} /></Field>
         <Field label="Atividade (SCO)"><Select value={f.sco_id || ''} onChange={(v) => set({ ...f, sco_id: v, title: f.title || pkg?.scos.find((s) => s.id === v)?.title || '' })} placeholder="Escolha" options={(pkg?.scos || []).map((s) => [s.id, s.title])} /></Field>
@@ -277,7 +282,7 @@ const MAX_FILES = 10;
 function Importer({ fixedDest, course, onDone }) {
   const { user, toast } = useApp();
   const courses = useLoad(() => (fixedDest ? Promise.resolve([]) : api('/api/courses?sort=title')));
-  const [dest, setDest] = useState(fixedDest || { mode: 'new', useModules: true, title: '', category: '', passing_score: 80 });
+  const [dest, setDest] = useState({ ...(fixedDest || { mode: 'new', useModules: true, title: '', category: '', passing_score: 80 }), layout: '' });
   const [target, setTarget] = useState(null);
   const [items, setItems] = useState([]); const [running, setRunning] = useState(false); const inp = useRef(); const [drag, setDrag] = useState(false);
   useEffect(() => { if (dest.mode === 'existing' && dest.courseId && !fixedDest) api('/api/courses/' + dest.courseId).then(setTarget).catch(() => setTarget(null)); else if (!fixedDest) setTarget(null); }, [dest.mode, dest.courseId]); // eslint-disable-line
@@ -287,7 +292,7 @@ function Importer({ fixedDest, course, onDone }) {
     if (fs.length < list.length) toast('Somente arquivos .zip são aceitos', true);
     setItems((cur) => { const n = [...cur, ...fs.map((file) => ({ file, status: 'pending', progress: 0 }))]; if (n.length > MAX_FILES) toast(`Máximo de ${MAX_FILES} arquivos por vez`, true); return n.slice(0, MAX_FILES); });
   };
-  const ready = dest.mode === 'new' || (dest.mode === 'existing' && dest.courseId && (!tc?.use_modules || dest.moduleId || dest.newModuleTitle || items.length > 1 || true)) || (dest.mode === 'version' && dest.packageId);
+  const ready = (dest.mode === 'version' || dest.layout) && (dest.mode === 'new' || (dest.mode === 'existing' && dest.courseId && (!tc?.use_modules || dest.moduleId || dest.newModuleTitle || items.length > 1 || true)) || (dest.mode === 'version' && dest.packageId));
   const run = async () => {
     if (!items.length) return; setRunning(true);
     const out = [...items];
@@ -318,10 +323,14 @@ function Importer({ fixedDest, course, onDone }) {
     {dest.mode === 'existing' && !fixedDest && <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Curso *"><Select value={dest.courseId || ''} onChange={(v) => setDest({ ...dest, courseId: v, moduleId: '', newModuleTitle: '' })} placeholder="Escolha o curso" options={(courses.data || []).map((c) => [c.id, c.title])} /></Field>
       {tc?.use_modules ? <Field label="Módulo" hint="Em branco = um módulo novo por pacote"><Select value={dest.moduleId || ''} onChange={(v) => setDest({ ...dest, moduleId: v })} placeholder="+ Criar módulo novo" options={tc.modules.map((m) => [m.id, m.title])} /></Field> : tc && <p className="self-end text-xs text-slate-500">Curso sem módulos: as aulas entram no fim da lista.</p>}
-      {tc?.use_modules && !dest.moduleId && items.length <= 1 && <Field label="Nome do novo módulo" className="sm:col-span-2"><input className="input" value={dest.newModuleTitle || ''} onChange={(e) => setDest({ ...dest, newModuleTitle: e.target.value })} placeholder="Em branco = título do pacote" /></Field>}
+      {!!tc?.use_modules && !dest.moduleId && items.length <= 1 && <Field label="Nome do novo módulo" className="sm:col-span-2"><input className="input" value={dest.newModuleTitle || ''} onChange={(e) => setDest({ ...dest, newModuleTitle: e.target.value })} placeholder="Em branco = título do pacote" /></Field>}
     </div>}
-    {fixedDest?.mode === 'existing' && course?.use_modules && <Field label="Módulo"><Select value={dest.moduleId || ''} onChange={(v) => setDest({ ...dest, moduleId: v })} placeholder="+ Criar módulo novo" options={course.modules.map((m) => [m.id, m.title])} /></Field>}
+    {fixedDest?.mode === 'existing' && !!course?.use_modules && <Field label="Módulo"><Select value={dest.moduleId || ''} onChange={(v) => setDest({ ...dest, moduleId: v })} placeholder="+ Criar módulo novo" options={course.modules.map((m) => [m.id, m.title])} /></Field>}
     {fixedDest?.mode === 'version' && course?.packages?.length > 1 && <Field label="Pacote"><Select value={dest.packageId} onChange={(v) => setDest({ ...dest, packageId: v })} options={course.packages.map((p) => [p.id, `${p.title} (v${p.version})`])} /></Field>}
+    {dest.mode !== 'version' && <div><p className="label">Layout de visualização das aulas *</p><div className="grid gap-3 sm:grid-cols-2">
+      {[['platform', 'Layout padrão da plataforma', 'Recomendado. Aplica a identidade da plataforma (logo, banner, cores, vídeo em palco, comemoração e feedback em destaque) usando os dados da aula que vêm no pacote.'], ['package', 'Layout original do pacote', 'Mantém exatamente o visual e o comportamento que vieram nos arquivos importados.']].map(([k, t, d]) =>
+        <button key={k} type="button" onClick={() => setDest({ ...dest, layout: k })} className={'rounded-xl border p-4 text-left transition ' + (dest.layout === k ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500/30 dark:bg-brand-600/20' : 'border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800')}><span className="block text-sm font-semibold">{t}</span><span className="mt-0.5 block text-xs text-slate-500 dark:text-slate-400">{d}</span></button>)}
+      </div><p className="mt-1.5 text-[11px] text-slate-500">Se o pacote não trouxer os dados da aula num formato que a plataforma lê, o layout original é mantido e você é avisado. Dá para trocar depois em cada aula.</p></div>}
     <div onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }} onClick={() => inp.current.click()}
       className={'cursor-pointer rounded-2xl border-2 border-dashed px-6 py-10 text-center transition ' + (drag ? 'border-brand-500 bg-brand-50 dark:bg-brand-600/10' : 'border-slate-300 hover:border-brand-400 dark:border-slate-700')}>
       <Icon n="upload" className="mx-auto h-8 w-8 text-slate-400" /><p className="mt-2 text-sm font-semibold">Arraste os arquivos .zip ou clique para escolher</p><p className="mt-1 text-xs text-slate-500">SCORM 1.2, SCORM 2004 (2ª–4ª ed.), cmi5 ou xAPI · até {MAX_FILES} arquivos{fixedDest?.mode === 'version' ? '' : ' por vez'}</p>
@@ -333,9 +342,10 @@ function Importer({ fixedDest, course, onDone }) {
         {!running && it.status !== 'done' && <button className="btn-ghost px-1.5" onClick={() => setItems(items.filter((_, j) => j !== i))} aria-label="Remover"><Icon n="x" /></button>}{(it.status === 'uploading' || it.status === 'processing') && <Spinner />}</div>
       {it.status === 'uploading' && <div className="mt-2 h-1 overflow-hidden rounded bg-slate-100 dark:bg-slate-800"><div className="h-full bg-brand-500" style={{ width: it.progress + '%' }} /></div>}
       {it.error && <p className="mt-2 text-xs font-semibold text-rose-600">{it.error}</p>}
-      {it.validation && <div className="mt-3 rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60"><p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Validação do pacote</p><ValidationList items={it.validation} />{it.result && <p className="mt-2 text-xs text-slate-500">{it.result.lessonsCreated} aula(s) criada(s){it.result.isNewVersion ? ` · versão ${it.result.version}` : ''}</p>}</div>}
+      {it.validation && <div className="mt-3 rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60"><p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Validação do pacote</p><ValidationList items={it.validation} />{it.result && <p className="mt-2 text-xs text-slate-500">{it.result.lessonsCreated} aula(s) criada(s){it.result.isNewVersion ? ` · versão ${it.result.version}` : ''}{!it.result.isNewVersion && ` · layout ${it.result.layoutApplied === 'platform' ? 'da plataforma' : 'original do pacote'}`}</p>}
+      {it.result && dest.layout === 'platform' && !it.result.layoutSupported && !it.result.isNewVersion && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">Este pacote não traz os dados da aula num formato que a plataforma lê (window.AULA). Mantivemos o layout original.</p>}</div>}
     </li>)}</ul>}
-    <div className="flex justify-end gap-2"><button className="btn-primary px-5 py-2.5" disabled={running || !items.some((x) => x.status !== 'done') || !ready} onClick={run}>{running ? <><Spinner />Importando…</> : `Importar ${items.filter((x) => x.status !== 'done').length || ''} pacote(s)`}</button></div>
+    <div className="flex justify-end gap-2"><button className="btn-primary px-5 py-2.5" disabled={running || !items.some((x) => x.status !== 'done') || !ready} title={!dest.layout && dest.mode !== 'version' ? 'Escolha o layout de visualização' : undefined} onClick={run}>{running ? <><Spinner />Importando…</> : `Importar ${items.filter((x) => x.status !== 'done').length || ''} pacote(s)`}</button></div>
   </div>;
 }
 export function ImportPage() {

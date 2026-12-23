@@ -44,7 +44,9 @@ async function importPackage(filePath, { packageId, title, user } = {}) {
     const pkg = parsePackage(dir);
     const errors = pkg.validation.filter((v) => v.level === 'error');
     if (errors.length) { const e = new Error('Pacote reprovado na validação: ' + errors.map((v) => `${v.label} — ${v.detail}`).join('; ')); e.validation = pkg.validation; throw e; }
-    const structure = { tree: pkg.tree, scos: pkg.scos, manifestFile: pkg.manifestFile, schemaversion: pkg.schemaversion, activityId: pkg.activityId || pkg.courseActivityId || null, fileCount: pkg.fileCount };
+    const { detectLayoutData } = require('./layout-page');
+    for (const sco of pkg.scos) if (sco.href && !/^https?:/i.test(sco.href)) { const lay = await detectLayoutData((rel) => fs.readFileSync(path.join(dir, rel), 'utf8'), sco.href); if (lay) sco.layout = lay; }
+    const structure = { tree: pkg.tree, scos: pkg.scos, layoutSupported: pkg.scos.some((x) => x.layout), manifestFile: pkg.manifestFile, schemaversion: pkg.schemaversion, activityId: pkg.activityId || pkg.courseActivityId || null, fileCount: pkg.fileCount };
     await storage.putDir(dir, `${prefix}/v${version}`);
     if (existing) {
       await exec('UPDATE scorm_packages SET structure=?, version=?, warnings=?, standard=?, manifest_hash=?, updated_at=? WHERE id=?', JSON.stringify(structure), version, JSON.stringify(pkg.warnings), pkg.standard, pkg.manifestHash, nowIso(), pid);
@@ -82,9 +84,9 @@ async function loadCourse(cid, { withPackages = true } = {}) {
     const p = pkgs[l.package_id];
     const sco = p?.structure?.scos?.find((s) => s.id === l.sco_id) || null;
     const mod = c.modules.find((m) => m.id === l.module_id);
-    return { ...l, standard: l.type, sco, packageVersion: p?.version ?? null, packageTitle: p?.title || null, moduleTitle: c.use_modules ? (mod?.title || 'Sem módulo') : null };
+    return { ...l, standard: l.type, sco, hasLayoutData: !!sco?.layout, packageVersion: p?.version ?? null, packageTitle: p?.title || null, moduleTitle: c.use_modules ? (mod?.title || 'Sem módulo') : null };
   });
-  c.packages = Object.values(pkgs).filter(Boolean).map((p) => ({ id: p.id, title: p.title, standard: p.standard, version: p.version, warnings: p.warnings, move_regs: p.move_regs, manifestFile: p.structure.manifestFile, fileCount: p.structure.fileCount }));
+  c.packages = Object.values(pkgs).filter(Boolean).map((p) => ({ id: p.id, title: p.title, standard: p.standard, version: p.version, warnings: p.warnings, move_regs: p.move_regs, manifestFile: p.structure.manifestFile, fileCount: p.structure.fileCount, layoutSupported: !!p.structure.layoutSupported }));
   const types = [...new Set(c.lessons.map((l) => l.type))];
   c.standardLabel = types.length === 0 ? '—' : types.length === 1 ? (LESSON_TYPES[types[0]] || types[0]) : 'Misto';
   return c;
@@ -136,6 +138,12 @@ function structureFromPackage(pkg, useModules) {
   return modules.map((m) => ({ title: m.title, lessons: m.lessons.map((n) => ({ title: n.title, type: scoType, package_id: pkg.id, sco_id: n.id })) }));
 }
 
+// Layout de visualização da aula: 'platform' (padrão da plataforma, quando o pacote traz os dados da aula) ou 'package'
+function layoutFor(pkg, scoId, choice) {
+  const sco = pkg.structure.scos.find((x) => x.id === scoId);
+  return { layout: choice !== 'package' && sco?.layout ? 'platform' : 'package' };
+}
+
 // Importação com destino: novo curso, curso existente (+ módulo) ou nova versão de pacote
 async function importWithDestination(filePath, dest, user) {
   const d = dest || {};
@@ -152,7 +160,7 @@ async function importWithDestination(filePath, dest, user) {
     let moduleId = d.moduleId || null;
     if (course.use_modules && !moduleId) moduleId = await addModule(course.id, d.newModuleTitle || pkg.title);
     const struct = structureFromPackage(pkg, false)[0];
-    for (const [i, l] of struct.lessons.entries()) created.push(await addLesson(course.id, { ...l, module_id: course.use_modules ? moduleId : null, title: struct.lessons.length === 1 && d.lessonTitle ? d.lessonTitle : l.title }));
+    for (const [i, l] of struct.lessons.entries()) created.push(await addLesson(course.id, { ...l, content: layoutFor(pkg, l.sco_id, d.layout), module_id: course.use_modules ? moduleId : null, title: struct.lessons.length === 1 && d.lessonTitle ? d.lessonTitle : l.title }));
     await exec('UPDATE scorm_courses SET updated_at=? WHERE id=?', nowIso(), course.id);
     await logEvent('course', `Pacote '${pkg.title}' importado em '${course.title}' (${created.length} aula(s))`, { courseId: course.id, user });
   } else {
@@ -160,12 +168,13 @@ async function importWithDestination(filePath, dest, user) {
     courseId = await createCourse({ title: d.title || pkg.title, code: d.code, category: d.category, passing_score: d.passing_score ?? 80, use_modules: useModules, standard: pkg.standard, source: d.source || 'upload', workload_hours: d.workload_hours, description: d.description }, user);
     for (const m of structureFromPackage(pkg, useModules)) {
       const mid = useModules ? await addModule(courseId, m.title) : null;
-      for (const l of m.lessons) created.push(await addLesson(courseId, { ...l, module_id: mid }));
+      for (const l of m.lessons) created.push(await addLesson(courseId, { ...l, content: layoutFor(pkg, l.sco_id, d.layout), module_id: mid }));
     }
     await logEvent('course', `Curso importado: '${d.title || pkg.title}' (${pkg.standard}, ${created.length} aula(s), ${parsed.fileCount} arquivos)`, { courseId, user });
   }
   await emit('course.imported', { course_id: courseId, package_id: pkg.id, version: pkg.version, lessons: created.length });
-  return { courseId, packageId: pkg.id, version: pkg.version, lessonsCreated: created.length, validation: parsed.validation, warnings: parsed.warnings, isNewVersion };
+  const layoutSupported = !!pkg.structure.layoutSupported;
+  return { courseId, packageId: pkg.id, version: pkg.version, lessonsCreated: created.length, validation: parsed.validation, warnings: parsed.warnings, isNewVersion, layoutSupported, layoutApplied: layoutSupported && d.layout !== 'package' && d.mode !== 'version' ? 'platform' : 'package' };
 }
 
 // ---------- runtime / rollup ----------
@@ -264,4 +273,4 @@ async function newAttempt(reg, course, user) {
   await logEvent('registration', `Nova tentativa (${(reg.attempt_number || 1) + 1}) em '${course.title}'`, { courseId: course.id, learnerId: reg.learner_id, user });
 }
 
-module.exports = { DEFAULT_PROPS, LESSON_TYPES, STD_LABEL, getPackage, packageVersionStructure, importPackage, importWithDestination, loadCourse, createCourse, addModule, addLesson, structureFromPackage, rollupFor, saveRollup, applyRuntime, setLessonState, newAttempt, issueCertificate, courseRow, pkgCache, SCORM_TYPES };
+module.exports = { layoutFor, DEFAULT_PROPS, LESSON_TYPES, STD_LABEL, getPackage, packageVersionStructure, importPackage, importWithDestination, loadCourse, createCourse, addModule, addLesson, structureFromPackage, rollupFor, saveRollup, applyRuntime, setLessonState, newAttempt, issueCertificate, courseRow, pkgCache, SCORM_TYPES };

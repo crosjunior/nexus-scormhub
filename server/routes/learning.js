@@ -19,6 +19,10 @@ async function lessonHref(course, reg, l, rt) {
     const ver = p.move_regs === 'never' && pinned != null ? pinned : p.version;
     let sco = l.sco;
     if (ver !== p.version) { const st = await L.packageVersionStructure(p.id, ver); sco = st?.scos?.find((s) => s.id === l.sco_id) || sco; }
+    if (l.content?.layout === 'platform' && sco.layout && !/^https?:/i.test(sco.href)) {
+      const dir = sco.href.split(/[?#]/)[0].includes('/') ? sco.href.slice(0, sco.href.split(/[?#]/)[0].lastIndexOf('/') + 1) : '';
+      return { href: `/content/${p.id}/v${ver}/${dir}__nexus.html?l=${encodeURIComponent(l.id)}&s=${encodeURIComponent(sco.id)}`, sco, version: ver };
+    }
     return { href: /^https?:/i.test(sco.href) ? sco.href : `/content/${p.id}/v${ver}/${sco.href}`, sco, version: ver };
   }
   return { href: `/lv/${reg.id}/${l.id}?t=${sign(reg.id)}`, sco: null };
