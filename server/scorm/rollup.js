@@ -85,4 +85,45 @@ function rollup(course, runtime) {
   return { completion, success, score, totalSeconds, perSco: Object.fromEntries(scos.map((s, i) => [s.id, statuses[i]])) };
 }
 
-module.exports = { parse12Time, parseIsoDuration, to12Time, toIsoDuration, normalizeSco, rollup };
+
+// Rollup do curso (v2): aulas de vários tipos, aulas obrigatórias, nota mínima e origem da conclusão.
+// lessons: [{ id, type, standard, sco, required }]; course: { passing_score, completion_source }
+const SCORM_TYPES = ['scorm12', 'scorm2004', 'cmi5', 'xapi'];
+function lessonStatus(course, lesson, data) {
+  if (!data) return { completion: 'unknown', success: 'unknown', score: null, attempted: false };
+  let st;
+  if (SCORM_TYPES.includes(lesson.type)) {
+    if (lesson.sco?.scormType === 'asset') st = { completion: data.attempted ? 'completed' : 'unknown', success: 'unknown', score: null };
+    else st = normalizeSco(lesson.type === 'scorm12' || lesson.type === 'scorm2004' ? lesson.type : lesson.type, lesson.sco || {}, data);
+  } else {
+    st = { completion: data.completion || (data.attempted ? 'incomplete' : 'unknown'), success: data.success || 'unknown', score: data.score ?? null };
+  }
+  if (course.completion_source === 'lms' && data.attempted && !['quiz', 'task'].includes(lesson.type)) st.completion = 'completed';
+  if (data.override) Object.assign(st, Object.fromEntries(Object.entries(data.override).filter(([, v]) => v !== undefined && v !== null)));
+  if (st.score != null) st.score = Math.round(Math.max(0, Math.min(100, Number(st.score))) * 100) / 100;
+  return { ...st, attempted: !!data.attempted, pending: !!data.pending };
+}
+function courseRollup(course, lessons, runtime) {
+  const per = {};
+  for (const l of lessons) per[l.id] = lessonStatus(course, l, runtime[l.id]);
+  const required = lessons.filter((l) => l.required !== 0 && l.required !== false);
+  const req = required.length ? required : lessons;
+  const done = req.filter((l) => per[l.id].completion === 'completed').length;
+  let completion = 'unknown';
+  if (req.length && done === req.length) completion = 'completed';
+  else if (lessons.some((l) => per[l.id].attempted || per[l.id].completion !== 'unknown')) completion = 'incomplete';
+  const scored = lessons.map((l) => per[l.id]).filter((s) => s.score != null);
+  const score = scored.length ? Math.round((scored.reduce((a, s) => a + s.score, 0) / scored.length) * 100) / 100 : null;
+  const passing = Number(course.passing_score ?? 80);
+  let success = 'unknown';
+  const states = lessons.map((l) => per[l.id].success);
+  if (completion === 'completed') {
+    if (score != null) success = score >= passing ? 'passed' : 'failed';
+    else success = states.includes('failed') ? 'failed' : states.includes('passed') ? 'passed' : 'unknown';
+  } else if (states.includes('failed') && !lessons.some((l) => per[l.id].pending)) success = 'unknown';
+  const totalSeconds = Object.values(runtime || {}).reduce((a, r) => a + (r?.totalSeconds || 0), 0);
+  const progress = req.length ? Math.round((done / req.length) * 100) : 0;
+  return { completion, success, score, totalSeconds, progress, perSco: per, perLesson: per, lessonsDone: done, lessonsTotal: req.length };
+}
+
+module.exports = { parse12Time, parseIsoDuration, to12Time, toIsoDuration, normalizeSco, rollup, courseRollup, lessonStatus, SCORM_TYPES };

@@ -1,10 +1,10 @@
 {
   "name": "scormhub",
-  "version": "1.0.0",
-  "description": "Plataforma LMS/engine SCORM com criação de cursos por IA",
+  "version": "2.0.0",
+  "description": "Plataforma LMS/engine SCORM com cria\u00e7\u00e3o de cursos por IA",
   "main": "server/index.js",
   "scripts": {
-    "build": "esbuild src/main.jsx --bundle --minify --target=es2018 --jsx=automatic --define:process.env.NODE_ENV=\\\"production\\\" --outfile=public/assets/app.js",
+    "build": "tailwindcss -c tailwind.config.js -i src/styles.css -o public/assets/app.css --minify && esbuild src/main.jsx --bundle --minify --target=es2018 --jsx=automatic --define:process.env.NODE_ENV=\\\"production\\\" --outfile=public/assets/app.js",
     "start": "node --no-warnings server/index.js",
     "dev": "npm run build && npm start"
   },
@@ -21,7 +21,8 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^3.4.17"
   },
   "engines": {
     "node": "22.x"

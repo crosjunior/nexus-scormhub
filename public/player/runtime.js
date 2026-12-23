@@ -1,23 +1,27 @@
-/* ScormHub Player — adaptador de runtime SCORM 1.2 (window.API) e SCORM 2004 (window.API_1484_11),
-   navegação entre SCOs, persistência no servidor e ponte para dispatch (postMessage). */
+/* ScormHub Player v2 — adaptador SCORM 1.2 (window.API) e SCORM 2004 (window.API_1484_11), ambos expostos;
+   cmi5/xAPI por parâmetros de lançamento; aulas nativas (vídeo, PDF, teste, tarefa) em páginas próprias.
+   Navegação por aula, persistência no servidor, medidor de suspend_data, console de diagnóstico e dispatch. */
 (function () {
   'use strict';
   const CFG = window.__PLAYER__;
   const $ = (s) => document.querySelector(s);
   const frame = $('#content');
-  const STD = CFG.standard;
-  const scos = CFG.course.scos.filter((s) => s.href);
+  const lessons = CFG.lessons;
   const runtime = CFG.runtime || {};
-  let current = null;            // SCO atual
-  let session = null;            // estado da sessão do SCO atual
-  let exiting = false;
-  let switching = false;
-  const logBuf = [];
+  const P = CFG.properties || {};
+  let current = null, session = null, exiting = false, switching = false, popup = null;
+  const logBuf = [], consoleLines = [];
+  const LABEL = { scorm12: 'SCORM 1.2', scorm2004: 'SCORM 2004', cmi5: 'cmi5', xapi: 'xAPI', video: 'Vídeo', pdf: 'PDF', quiz: 'Teste', task: 'Tarefa' };
+  const std = () => (current ? current.type : 'scorm12');
+  const isScorm = (l) => l && (l.type === 'scorm12' || l.type === 'scorm2004');
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  function dbg(msg) {
+  function dbg(msg, kind) {
     const line = new Date().toISOString().substr(11, 12) + ' ' + msg;
     logBuf.push(line); if (logBuf.length > 500) logBuf.shift();
-    if (CFG.properties.debug) console.log('[SCORM]', line);
+    consoleLines.push({ line, kind }); if (consoleLines.length > 800) consoleLines.shift();
+    if (!$('#console').classList.contains('hidden')) renderConsole();
+    if (P.debug) console.log('[SCORM]', line);
   }
 
   // ---------------- Modelo de dados ----------------
@@ -32,88 +36,68 @@
     'cmi.success_status': ['passed', 'failed', 'unknown'],
     'cmi.exit': ['time-out', 'suspend', 'logout', 'normal', ''],
   };
-  const CHILDREN = {
+  const children = (is12) => ({
     'cmi.core._children': 'student_id,student_name,lesson_location,credit,lesson_status,entry,score,total_time,lesson_mode,exit,session_time',
-    'cmi.core.score._children': 'raw,min,max',
-    'cmi.score._children': 'scaled,raw,min,max',
-    'cmi.objectives._children': STD === 'scorm12' ? 'id,score,status' : 'id,score,success_status,completion_status,progress_measure,description',
-    'cmi.interactions._children': STD === 'scorm12' ? 'id,objectives,time,type,correct_responses,weighting,student_response,result,latency' : 'id,type,objectives,timestamp,correct_responses,weighting,learner_response,result,latency,description',
-    'cmi.student_data._children': 'mastery_score,max_time_allowed,time_limit_action',
-    'cmi.student_preference._children': 'audio,language,speed,text',
+    'cmi.core.score._children': 'raw,min,max', 'cmi.score._children': 'scaled,raw,min,max',
+    'cmi.objectives._children': is12 ? 'id,score,status' : 'id,score,success_status,completion_status,progress_measure,description',
+    'cmi.interactions._children': is12 ? 'id,objectives,time,type,correct_responses,weighting,student_response,result,latency' : 'id,type,objectives,timestamp,correct_responses,weighting,learner_response,result,latency,description',
+    'cmi.student_data._children': 'mastery_score,max_time_allowed,time_limit_action', 'cmi.student_preference._children': 'audio,language,speed,text',
     'cmi.learner_preference._children': 'audio_level,language,delivery_speed,audio_captioning',
-  };
-
+  });
+  const SUSPEND_LIMIT = () => (std() === 'scorm12' ? 4096 : 64000);
   function fmt12(sec) { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60; return String(h).padStart(4, '0') + ':' + String(m).padStart(2, '0') + ':' + s.toFixed(2).padStart(5, '0'); }
   function fmtIso(sec) { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.round((sec % 60) * 100) / 100; return 'PT' + h + 'H' + m + 'M' + s + 'S'; }
-
-  function learnerName12() { const n = CFG.learner; return (n.lastName || '') + ', ' + (n.firstName || ''); }
-
-  function defaults(sco, data) {
-    const cmi = data.cmi || {};
-    const resumed = data.suspended;
-    const total = data.totalSeconds || 0;
-    if (STD === 'scorm12') return {
-      'cmi._version': '3.4', 'cmi.core.student_id': CFG.learner.id, 'cmi.core.student_name': learnerName12(),
-      'cmi.core.credit': CFG.mode === 'review' ? 'no-credit' : 'credit',
-      'cmi.core.entry': resumed ? 'resume' : (data.attempted ? '' : 'ab-initio'),
-      'cmi.core.total_time': fmt12(total), 'cmi.core.lesson_mode': CFG.mode === 'review' ? 'review' : 'normal',
-      'cmi.core.lesson_status': cmi['cmi.core.lesson_status'] || 'not attempted',
-      'cmi.launch_data': sco.launchData || '', 'cmi.student_data.mastery_score': sco.masteryScore != null ? String(sco.masteryScore) : '',
-      'cmi.student_data.max_time_allowed': sco.maxTimeAllowed || '', 'cmi.student_data.time_limit_action': '', 'cmi.comments_from_lms': '',
+  // cmi.entry: ab-initio na primeira vez; resume quando a sessão anterior saiu com suspend; vazio nos demais casos
+  function entryOf(data) { return data.suspended ? 'resume' : data.attempted ? '' : 'ab-initio'; }
+  function defaults(l, data) {
+    const sco = l.sco || {}; const cmi = data.cmi || {}; const total = data.totalSeconds || 0; const review = CFG.mode === 'review';
+    if (l.type === 'scorm12') return {
+      'cmi._version': '3.4', 'cmi.core.student_id': CFG.learner.id, 'cmi.core.student_name': (CFG.learner.lastName || '') + ', ' + (CFG.learner.firstName || ''),
+      'cmi.core.credit': review ? 'no-credit' : 'credit', 'cmi.core.entry': entryOf(data), 'cmi.core.total_time': fmt12(total), 'cmi.core.lesson_mode': review ? 'review' : 'normal',
+      'cmi.core.lesson_status': cmi['cmi.core.lesson_status'] || 'not attempted', 'cmi.launch_data': sco.launchData || '',
+      'cmi.student_data.mastery_score': sco.masteryScore != null ? String(sco.masteryScore) : '', 'cmi.student_data.max_time_allowed': sco.maxTimeAllowed || '', 'cmi.student_data.time_limit_action': '', 'cmi.comments_from_lms': '',
     };
     return {
-      'cmi._version': '1.0', 'cmi.learner_id': CFG.learner.id, 'cmi.learner_name': (CFG.learner.firstName + ' ' + CFG.learner.lastName).trim(),
-      'cmi.credit': CFG.mode === 'review' ? 'no-credit' : 'credit', 'cmi.entry': resumed ? 'resume' : (data.attempted ? '' : 'ab-initio'),
-      'cmi.total_time': fmtIso(total), 'cmi.mode': CFG.mode === 'review' ? 'review' : 'normal',
+      'cmi._version': '1.0', 'cmi.learner_id': CFG.learner.id, 'cmi.learner_name': ((CFG.learner.firstName || '') + ' ' + (CFG.learner.lastName || '')).trim(),
+      'cmi.credit': review ? 'no-credit' : 'credit', 'cmi.entry': entryOf(data), 'cmi.total_time': fmtIso(total), 'cmi.mode': review ? 'review' : 'normal',
       'cmi.completion_status': cmi['cmi.completion_status'] || 'unknown', 'cmi.success_status': cmi['cmi.success_status'] || 'unknown',
       'cmi.launch_data': sco.launchData || '', 'cmi.completion_threshold': sco.completionThreshold != null ? String(sco.completionThreshold) : '',
       'cmi.scaled_passing_score': sco.scaledPassingScore != null ? String(sco.scaledPassingScore) : '', 'cmi.max_time_allowed': sco.maxTimeAllowed || '',
       'cmi.time_limit_action': 'continue,no message', 'cmi.comments_from_lms._count': '0',
     };
   }
+  function countOf(cmi, prefix) { let max = -1; const re = new RegExp('^' + prefix.replace(/\./g, '\\.') + '\\.(\\d+)\\.'); for (const k in cmi) { const m = re.exec(k); if (m) max = Math.max(max, Number(m[1])); } return max + 1; }
 
-  function countOf(cmi, prefix) {
-    let max = -1; const re = new RegExp('^' + prefix.replace(/\./g, '\\.') + '\\.(\\d+)\\.');
-    for (const k in cmi) { const m = re.exec(k); if (m) max = Math.max(max, Number(m[1])); }
-    return max + 1;
-  }
-
-  // ---------------- Núcleo da API ----------------
-  function makeCore() {
-    const ERR12 = { 0: 'No error', 101: 'General exception', 201: 'Invalid argument error', 202: 'Element cannot have children', 203: 'Element not an array. Cannot have count', 301: 'Not initialized', 401: 'Not implemented error', 402: 'Invalid set value, element is a keyword', 403: 'Element is read only', 404: 'Element is write only', 405: 'Incorrect Data Type' };
-    const ERR04 = { 0: 'No Error', 101: 'General Exception', 102: 'General Initialization Failure', 103: 'Already Initialized', 104: 'Content Instance Terminated', 111: 'General Termination Failure', 112: 'Termination Before Initialization', 113: 'Termination After Termination', 122: 'Retrieve Data Before Initialization', 123: 'Retrieve Data After Termination', 132: 'Store Data Before Initialization', 133: 'Store Data After Termination', 142: 'Commit Before Initialization', 143: 'Commit After Termination', 201: 'General Argument Error', 301: 'General Get Failure', 351: 'General Set Failure', 391: 'General Commit Failure', 401: 'Undefined Data Model Element', 402: 'Unimplemented Data Model Element', 403: 'Data Model Element Value Not Initialized', 404: 'Data Model Element Is Read Only', 405: 'Data Model Element Is Write Only', 406: 'Data Model Element Type Mismatch', 407: 'Data Model Element Value Out Of Range', 408: 'Data Model Dependency Not Established' };
-    let err = 0;
-    const is12 = STD === 'scorm12';
-    const set = (c) => { err = c; return c; };
-
+  // ---------------- Núcleo da API (um núcleo; cada fachada responde no seu padrão) ----------------
+  const ERR12 = { 0: 'No error', 101: 'General exception', 201: 'Invalid argument error', 202: 'Element cannot have children', 203: 'Element not an array. Cannot have count', 301: 'Not initialized', 401: 'Not implemented error', 402: 'Invalid set value, element is a keyword', 403: 'Element is read only', 404: 'Element is write only', 405: 'Incorrect Data Type' };
+  const ERR04 = { 0: 'No Error', 101: 'General Exception', 102: 'General Initialization Failure', 103: 'Already Initialized', 104: 'Content Instance Terminated', 111: 'General Termination Failure', 112: 'Termination Before Initialization', 113: 'Termination After Termination', 122: 'Retrieve Data Before Initialization', 123: 'Retrieve Data After Termination', 132: 'Store Data Before Initialization', 133: 'Store Data After Termination', 142: 'Commit Before Initialization', 143: 'Commit After Termination', 201: 'General Argument Error', 301: 'General Get Failure', 351: 'General Set Failure', 391: 'General Commit Failure', 401: 'Undefined Data Model Element', 402: 'Unimplemented Data Model Element', 403: 'Data Model Element Value Not Initialized', 404: 'Data Model Element Is Read Only', 405: 'Data Model Element Is Write Only', 406: 'Data Model Element Type Mismatch', 407: 'Data Model Element Value Out Of Range', 408: 'Data Model Dependency Not Established' };
+  function makeApi(is12) {
+    let err = 0; const set = (c) => { err = c; return c; }; const tag = is12 ? 'API' : 'API_1484_11';
+    const call = (name, args, res) => { dbg(tag + '.' + name + '(' + args.map((a) => JSON.stringify(String(a).slice(0, 140))).join(', ') + ') → ' + JSON.stringify(String(res).slice(0, 140)) + (err ? '  [erro ' + err + ']' : ''), err ? 'err' : name === 'SetValue' || name === 'LMSSetValue' ? 'set' : ''); return res; };
     function init() {
       if (!session) { set(101); return 'false'; }
       if (session.state === 'running') { set(is12 ? 101 : 103); return 'false'; }
       if (session.state === 'terminated') { set(is12 ? 101 : 104); return 'false'; }
-      session.state = 'running'; session.startedAt = Date.now(); set(0);
-      dbg('Initialize()'); markAttempted(); return 'true';
+      session.state = 'running'; session.startedAt = Date.now(); session.std = is12 ? 'scorm12' : 'scorm2004'; set(0); markAttempted(); return 'true';
     }
     function term() {
       if (!session || session.state === 'notInit') { set(is12 ? 301 : 112); return 'false'; }
       if (session.state === 'terminated') { set(is12 ? 101 : 113); return 'false'; }
-      dbg('Terminate()');
-      session.state = 'terminated'; set(0);
-      persist(true);
-      setTimeout(afterTerminate, 0);
-      return 'true';
+      session.state = 'terminated'; set(0); persist(true); setTimeout(afterTerminate, 0); return 'true';
     }
     function getValue(k) {
       k = String(k || '');
       if (!session || session.state === 'notInit') { set(is12 ? 301 : 122); return ''; }
       if (session.state === 'terminated' && !is12) { set(123); return ''; }
       if (!k) { set(is12 ? 201 : 301); return ''; }
-      if (CHILDREN[k]) { set(0); return CHILDREN[k]; }
+      const CH = children(is12);
+      if (CH[k]) { set(0); return CH[k]; }
       if (/\._count$/.test(k)) { set(0); return String(countOf(session.cmi, k.replace(/\._count$/, ''))); }
       if ((is12 ? WO12 : WO04).includes(k)) { set(is12 ? 404 : 405); return ''; }
       if (k in session.defaults && !(k in session.cmi)) { set(0); return session.defaults[k]; }
       if (k in session.cmi) { set(0); return session.cmi[k]; }
-      if (!k.startsWith('cmi.') && !k.startsWith('adl.')) { set(is12 ? 401 : 401); return ''; }
-      set(is12 ? 0 : (/(location|suspend_data|score\.|progress_measure)/.test(k) ? 403 : 0)); return '';
+      if (!k.startsWith('cmi.') && !k.startsWith('adl.')) { set(401); return ''; }
+      set(is12 ? 0 : /(location|suspend_data|score\.|progress_measure)/.test(k) ? 403 : 0); return '';
     }
     function setValue(k, v) {
       k = String(k || ''); v = v == null ? '' : String(v);
@@ -125,11 +109,14 @@
       if (/score\.(raw|min|max)$/.test(k) && v !== '' && isNaN(Number(v))) { set(is12 ? 405 : 406); return 'false'; }
       if (k === 'cmi.score.scaled' && (isNaN(Number(v)) || Number(v) < -1 || Number(v) > 1)) { set(407); return 'false'; }
       if (k === 'cmi.progress_measure' && (isNaN(Number(v)) || Number(v) < 0 || Number(v) > 1)) { set(407); return 'false'; }
-      if (is12 && k === 'cmi.suspend_data' && v.length > 4096 && !CFG.properties.relaxLimits) { set(405); return 'false'; }
+      if (k === 'cmi.suspend_data') {
+        const lim = is12 ? 4096 : 64000;
+        if (v.length > lim) { dbg('suspend_data com ' + v.length + ' caracteres excede o limite de ' + lim + ' do ' + (is12 ? 'SCORM 1.2' : 'SCORM 2004'), 'err'); if (P.strictSuspendData) { set(is12 ? 405 : 407); return 'false'; } }
+      }
       if (!k.startsWith('cmi.') && !k.startsWith('adl.')) { set(401); return 'false'; }
       session.cmi[k] = v; session.dirty = true; set(0);
-      if (CFG.properties.debug) dbg('SetValue(' + k + ', ' + v.substr(0, 120) + ')');
-      if (k === 'cmi.core.lesson_status' || k === 'cmi.completion_status' || k === 'cmi.success_status') updateTreeStatus();
+      if (k === 'cmi.suspend_data') renderSuspend();
+      if (/lesson_status|completion_status|success_status|score\./.test(k)) updateLocalStatus();
       return 'true';
     }
     function commit() {
@@ -137,88 +124,95 @@
       if (session.state === 'terminated' && !is12) { set(143); return 'false'; }
       set(0); persist(false); return 'true';
     }
-    const getLastError = () => String(err);
-    const getErrorString = (c) => (is12 ? ERR12 : ERR04)[Number(c)] || '';
-    const getDiagnostic = (c) => getErrorString(c || err);
-    return { init, term, getValue, setValue, commit, getLastError, getErrorString, getDiagnostic };
+    const gl = () => String(err); const ges = (c) => (is12 ? ERR12 : ERR04)[Number(c)] || ''; const gd = (c) => ges(c || err);
+    if (is12) return {
+      LMSInitialize: (a = '') => call('LMSInitialize', [a], init()), LMSFinish: (a = '') => call('LMSFinish', [a], term()),
+      LMSGetValue: (k) => call('LMSGetValue', [k], getValue(k)), LMSSetValue: (k, v) => call('LMSSetValue', [k, v], setValue(k, v)),
+      LMSCommit: (a = '') => call('LMSCommit', [a], commit()), LMSGetLastError: gl, LMSGetErrorString: ges, LMSGetDiagnostic: gd,
+    };
+    return {
+      Initialize: (a = '') => call('Initialize', [a], init()), Terminate: (a = '') => call('Terminate', [a], term()),
+      GetValue: (k) => call('GetValue', [k], getValue(k)), SetValue: (k, v) => call('SetValue', [k, v], setValue(k, v)),
+      Commit: (a = '') => call('Commit', [a], commit()), GetLastError: gl, GetErrorString: ges, GetDiagnostic: gd,
+    };
   }
-
-  const core = makeCore();
-  window.API = {
-    LMSInitialize: () => core.init(), LMSFinish: () => core.term(), LMSGetValue: (k) => core.getValue(k), LMSSetValue: (k, v) => core.setValue(k, v),
-    LMSCommit: () => core.commit(), LMSGetLastError: () => core.getLastError(), LMSGetErrorString: (c) => core.getErrorString(c), LMSGetDiagnostic: (c) => core.getDiagnostic(c),
-  };
-  window.API_1484_11 = {
-    Initialize: () => core.init(), Terminate: () => core.term(), GetValue: (k) => core.getValue(k), SetValue: (k, v) => core.setValue(k, v),
-    Commit: () => core.commit(), GetLastError: () => core.getLastError(), GetErrorString: (c) => core.getErrorString(c), GetDiagnostic: (c) => core.getDiagnostic(c),
-  };
-  if (STD !== 'scorm12') delete window.API; else delete window.API_1484_11;
+  window.API = makeApi(true);
+  window.API_1484_11 = makeApi(false);
 
   // ---------------- Persistência ----------------
   function payload(terminated) {
     const elapsed = session.startedAt ? (Date.now() - session.startedAt) / 1000 : 0;
-    return JSON.stringify({ scoId: current.id, sessionKey: session.key, cmi: session.cmi, terminated, attempted: true, wallSeconds: elapsed, launchId: CFG.launchId, log: logBuf.splice(0) });
+    return JSON.stringify({ lessonId: current.id, sessionKey: session.key, cmi: session.cmi, terminated, wallSeconds: elapsed, launchId: CFG.launchId, log: logBuf.splice(0) });
   }
   async function persist(terminated) {
-    if (CFG.mode === 'preview' || !session) return;
+    if (CFG.mode === 'preview' || !session || !isScorm(current)) return;
     session.dirty = false;
-    const body = payload(terminated);
     try {
-      const r = await fetch(CFG.runtimeUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true });
-      const j = await r.json();
-      applyServerState(j);
-    } catch (e) { dbg('Falha ao salvar: ' + e.message); setStatus('Falha de rede ao salvar progresso', true); }
+      const r = await fetch(CFG.runtimeUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload(terminated), keepalive: true });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+      applyRollup(j.rollup); if (terminated) setStatus('Progresso salvo');
+    } catch (e) { dbg('Falha ao salvar: ' + e.message, 'err'); setStatus('Falha de rede ao salvar o progresso — tentaremos de novo', true); session && (session.dirty = true); }
   }
   function beacon(terminated) {
-    if (CFG.mode === 'preview' || !session) return;
+    if (CFG.mode === 'preview' || !session || !isScorm(current)) return;
     navigator.sendBeacon(CFG.runtimeUrl, new Blob([payload(terminated)], { type: 'application/json' }));
   }
-  function applyServerState(j) {
-    if (!j || !j.rollup) return;
-    if (j.runtime) Object.assign(runtime, j.runtime);
-    CFG.rollup = j.rollup; renderProgress(); updateTreeStatus();
-    if (CFG.mode === 'dispatch' && window.parent !== window) window.parent.postMessage({ type: 'scormhub:rollup', rollup: j.rollup }, '*');
+  function applyRollup(r) {
+    if (!r) return; CFG.rollup = r; renderList(); renderProgress();
+    if (CFG.mode === 'dispatch' && window.parent !== window) window.parent.postMessage({ type: 'scormhub:rollup', rollup: r }, '*');
   }
   function markAttempted() { runtime[current.id] = runtime[current.id] || { cmi: {} }; runtime[current.id].attempted = true; }
+  // Aulas nativas avisam o player por postMessage
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data || e.data.type !== 'scormhub:lesson') return;
+    if (e.data.rollup) applyRollup(e.data.rollup);
+    if (e.data.next) go(1);
+  });
 
   // ---------------- Navegação ----------------
-  function launch(sco) {
-    if (current && session && session.state === 'running') { session.state = 'terminated'; persist(true); }
-    $('#overlay').hidden = true;
-    current = sco;
-    const data = runtime[sco.id] || { cmi: {} };
-    session = { state: 'notInit', cmi: Object.assign({}, data.cmi || {}), defaults: defaults(sco, data), dirty: false, key: Math.random().toString(36).slice(2) + Date.now().toString(36) };
-    if (session.cmi['adl.nav.request']) delete session.cmi['adl.nav.request'];
-    let url = sco.href;
-    if (!/^https?:/i.test(url)) url = CFG.contentBase + url;
-    if (STD === 'xapi' || STD === 'cmi5') url = withXapiParams(url, sco);
-    dbg('Launch ' + sco.id + ' -> ' + url);
-    frame.src = url;
-    $('#scoTitle').textContent = sco.title;
-    document.querySelectorAll('.tree a').forEach((a) => a.classList.toggle('active', a.dataset.id === sco.id));
-    renderNavButtons();
-    if (sco.scormType === 'asset' || STD === 'xapi' || STD === 'cmi5') {
-      // assets não chamam API: marca como visitado
-      session.state = 'running'; session.startedAt = Date.now(); markAttempted();
-      if (sco.scormType === 'asset') persist(false);
+  function urlFor(l) {
+    let url = l.href;
+    if (l.type === 'xapi' || l.type === 'cmi5') {
+      const q = new URLSearchParams();
+      if (l.type === 'cmi5') { const c = CFG.xapi.cmi5; q.set('endpoint', c.endpoint); q.set('fetch', c.fetch); q.set('registration', c.registration); q.set('actor', c.actor); q.set('activityId', l.sco.id); }
+      else { const c = CFG.xapi.xapi; q.set('endpoint', c.endpoint); q.set('auth', c.auth); q.set('actor', c.actor); q.set('registration', c.registration); q.set('activity_id', l.sco.id); }
+      url += (url.includes('?') ? '&' : '?') + q.toString();
     }
-    if (CFG.properties.launchMode === 'newWindow') window.open(url, 'scormhub_sco');
+    return url;
   }
-  function withXapiParams(url, sco) {
-    const q = new URLSearchParams(CFG.xapi.params);
-    if (STD === 'xapi') q.set('activity_id', sco.id);
-    else q.set('activityId', sco.id);
-    return url + (url.includes('?') ? '&' : '?') + q.toString();
-  }
-  function idx() { return scos.findIndex((s) => s.id === current?.id); }
-  function go(delta) { const i = idx() + delta; if (i >= 0 && i < scos.length) switchTo(scos[i]); }
-  function switchTo(sco) {
-    if (session && session.state === 'running') {
-      switching = true;
+  function launch(l) {
+    hideOverlay();
+    current = l;
+    const data = runtime[l.id] || { cmi: {} };
+    session = { state: 'notInit', cmi: Object.assign({}, data.cmi || {}), defaults: isScorm(l) ? defaults(l, data) : {}, dirty: false, key: Math.random().toString(36).slice(2) + Date.now().toString(36), entry: isScorm(l) ? entryOf(data) || 'normal' : null };
+    delete session.cmi['adl.nav.request'];
+    const url = urlFor(l);
+    dbg('▶ ' + LABEL[l.type] + ' · ' + l.title + ' → ' + url.slice(0, 200));
+    $('#lessonTitle').textContent = l.title;
+    $('#consoleStd').textContent = LABEL[l.type] || '';
+    const showMod = CFG.course.useModules && l.moduleTitle;
+    $('#crumbModule').textContent = l.moduleTitle || ''; $('#crumbModule').classList.toggle('hidden', !showMod); $('#crumbModuleSep').classList.toggle('hidden', !showMod);
+    document.title = l.title + ' — ' + CFG.course.title;
+    renderList(); renderNav(); renderEntry(); renderSuspend();
+    const mode = CFG.course.launchMode || 'iframe';
+    if (mode !== 'iframe' && (isScorm(l) || l.type === 'cmi5' || l.type === 'xapi')) {
       frame.src = 'about:blank';
-      const s0 = session;
-      setTimeout(() => { if (s0.state === 'running') { s0.state = 'terminated'; persist(true); } setTimeout(() => { switching = false; launch(sco); }, 50); }, 250);
-    } else launch(sco);
+      popup = window.open(url, 'scormhub_lesson', mode === 'popup' ? 'width=1100,height=760,resizable=yes,scrollbars=yes' : '');
+      showOverlay('<div class="card hc-surface max-w-md p-6 text-center"><h2 class="text-lg font-bold">Aula aberta em ' + (mode === 'popup' ? 'janela pop-up' : 'nova aba') + '</h2><p class="mt-2 text-sm text-slate-500">Conclua a aula na outra janela. Seu progresso é salvo automaticamente.</p>' +
+        (popup ? '' : '<p class="mt-3 text-sm font-semibold text-rose-600">O navegador bloqueou a janela. Permita pop-ups para este site.</p>') + '<div class="mt-5 flex justify-center gap-2"><button class="btn-primary" id="ovReopen">Abrir novamente</button></div></div>');
+      $('#ovReopen').onclick = () => { popup = window.open(url, 'scormhub_lesson', mode === 'popup' ? 'width=1100,height=760' : ''); };
+    } else frame.src = url;
+    if (l.sco && l.sco.scormType === 'asset') { session.state = 'running'; session.startedAt = Date.now(); markAttempted(); persist(false); }
+    if (l.type === 'cmi5' || l.type === 'xapi') { session.state = 'running'; session.startedAt = Date.now(); markAttempted(); }
+    if (window.innerWidth < 1024) $('#side').classList.add('hidden');
+  }
+  const idx = () => lessons.findIndex((x) => x.id === (current && current.id));
+  function go(delta) { const i = idx() + delta; if (i >= 0 && i < lessons.length) switchTo(lessons[i]); }
+  function switchTo(l) {
+    if (session && session.state === 'running' && isScorm(current)) {
+      switching = true; frame.src = 'about:blank'; const s0 = session;
+      setTimeout(() => { if (s0.state === 'running') { s0.state = 'terminated'; persist(true); } setTimeout(() => { switching = false; launch(l); }, 50); }, 250);
+    } else launch(l);
   }
   function afterTerminate() {
     if (exiting || switching) return;
@@ -226,89 +220,122 @@
     if (nav === 'continue') return go(1);
     if (nav === 'previous') return go(-1);
     const m = /\{target=([^}]+)\}choice/.exec(nav);
-    if (m) { const s = scos.find((x) => x.id === m[1]); if (s) return switchTo(s); }
+    if (m) { const l = lessons.find((x) => x.sco && x.sco.id === m[1]); if (l) return switchTo(l); }
     if (/exitAll|suspendAll|exit/.test(nav)) return exitPlayer();
-    // SCORM 1.2 sem pedido de navegação: avança automaticamente se o SCO foi concluído
-    const st = CFG.rollup?.perSco?.[current.id];
-    if (CFG.properties.autoAdvance && st && st.completion === 'completed' && idx() < scos.length - 1) return go(1);
-    if (scos.length === 1 && frame.src === 'about:blank') return;
+    const st = CFG.rollup && CFG.rollup.perLesson && CFG.rollup.perLesson[current.id];
+    if (P.autoAdvance && st && st.completion === 'completed' && idx() < lessons.length - 1) return go(1);
     showDone();
   }
+  function showOverlay(html) { const o = $('#overlay'); o.innerHTML = html; o.classList.remove('hidden'); o.classList.add('flex'); }
+  function hideOverlay() { const o = $('#overlay'); o.classList.add('hidden'); o.classList.remove('flex'); }
   function showDone() {
-    const last = idx() >= scos.length - 1;
-    $('#overlay').innerHTML = '<div class="done"><h2>' + (last ? 'Sessão finalizada' : 'Atividade finalizada') + '</h2><p>Seu progresso foi salvo.</p>' +
-      (!last ? '<button class="btn primary" id="ovNext">Próxima atividade →</button>' : '') + '<button class="btn" id="ovExit">Sair do curso</button></div>';
-    $('#overlay').hidden = false;
-    const n = $('#ovNext'); if (n) n.onclick = () => { $('#overlay').hidden = true; go(1); };
+    const last = idx() >= lessons.length - 1; const r = CFG.rollup || {};
+    const finished = r.completion === 'completed';
+    const result = finished ? (r.success === 'passed' ? '<p class="mt-2 text-sm font-semibold text-emerald-600">Curso concluído · Aprovado' + (r.score != null ? ' (' + Math.round(r.score) + '%)' : '') + '</p>' : r.success === 'failed' ? '<p class="mt-2 text-sm font-semibold text-rose-600">Curso concluído · Reprovado' + (r.score != null ? ' (' + Math.round(r.score) + '%, mínimo ' + CFG.course.passing + '%)' : '') + '</p>' : '<p class="mt-2 text-sm font-semibold text-emerald-600">Curso concluído</p>') : '';
+    showOverlay('<div class="card hc-surface w-full max-w-md p-6 text-center"><h2 class="text-lg font-bold">' + (finished ? 'Parabéns!' : 'Aula finalizada') + '</h2><p class="mt-1 text-sm text-slate-500">Seu progresso foi salvo.</p>' + result +
+      '<div class="mt-5 flex flex-wrap justify-center gap-2">' + (!last ? '<button class="btn-primary" id="ovNext">Próxima aula ›</button>' : '') +
+      (CFG.canRetry || (finished && CFG.mode !== 'preview' && r.success === 'failed') ? '<button class="btn-secondary" id="ovRetry">Nova tentativa</button>' : '') +
+      '<button class="btn-secondary" id="ovExit">Guardar e Sair</button></div></div>');
+    const n = $('#ovNext'); if (n) n.onclick = () => { hideOverlay(); go(1); };
+    const rt = $('#ovRetry'); if (rt) rt.onclick = retry;
     $('#ovExit').onclick = exitPlayer;
   }
+  async function retry() {
+    if (!confirmBox('Iniciar uma nova tentativa? O progresso atual fica guardado no histórico e o curso recomeça do início.')) return;
+    const r = await fetch(CFG.retryUrl, { method: 'POST' }); const j = await r.json().catch(() => ({}));
+    if (!r.ok) return setStatus(j.error || 'Não foi possível iniciar nova tentativa', true);
+    location.reload();
+  }
+  function confirmBox(msg) { return window.confirm(msg); }
   function exitPlayer() {
     if (exiting) return; exiting = true;
-    const finish = () => { beacon(true); setTimeout(() => { if (CFG.exitUrl) location.href = CFG.exitUrl; else { $('#overlay').innerHTML = '<div class="done"><h2>Você saiu do curso</h2><p>Pode fechar esta janela.</p></div>'; $('#overlay').hidden = false; window.close(); } }, 300); };
-    if (session && session.state === 'running') { frame.src = 'about:blank'; setTimeout(() => { if (session.state === 'running') { session.state = 'terminated'; } finish(); }, 300); }
+    const finish = () => {
+      beacon(true);
+      setTimeout(() => {
+        if (popup && !popup.closed) popup.close();
+        if (CFG.exitUrl) location.href = CFG.exitUrl;
+        else { showOverlay('<div class="card hc-surface p-6 text-center"><h2 class="text-lg font-bold">Progresso guardado</h2><p class="mt-1 text-sm text-slate-500">Você pode fechar esta janela.</p></div>'); window.close(); }
+      }, 300);
+    };
+    if (session && session.state === 'running' && isScorm(current)) { frame.src = 'about:blank'; setTimeout(() => { if (session.state === 'running') session.state = 'terminated'; finish(); }, 300); }
     else finish();
   }
 
-  // ---------------- UI ----------------
-  function statusIcon(id) {
-    const st = CFG.rollup?.perSco?.[id];
-    const r = runtime[id];
-    if (st?.success === 'passed') return '<span class="ico ok" title="Aprovado">✔</span>';
-    if (st?.success === 'failed') return '<span class="ico bad" title="Reprovado">✖</span>';
-    if (st?.completion === 'completed' || (r?.attempted && !st && current)) return '<span class="ico ok" title="Concluído">✔</span>';
-    if (r?.attempted) return '<span class="ico mid" title="Em andamento">◐</span>';
-    return '<span class="ico" title="Não iniciado">○</span>';
+  // ---------------- Interface ----------------
+  function statusOf(id) {
+    const st = CFG.rollup && CFG.rollup.perLesson && CFG.rollup.perLesson[id];
+    if (st && st.pending) return { icon: '⏳', cls: 'text-amber-500', label: 'Aguardando correção' };
+    if (st && st.success === 'passed') return { icon: '✔', cls: 'text-emerald-500', label: 'Aprovado' };
+    if (st && st.success === 'failed') return { icon: '✖', cls: 'text-rose-500', label: 'Reprovado' };
+    if (st && st.completion === 'completed') return { icon: '✔', cls: 'text-emerald-500', label: 'Concluída' };
+    if ((st && st.attempted) || (runtime[id] && runtime[id].attempted)) return { icon: '◐', cls: 'text-amber-500', label: 'Em andamento' };
+    return { icon: '○', cls: 'text-slate-300 dark:text-slate-600', label: 'Não iniciada' };
   }
-  function renderTree() {
-    const el = $('#tree');
-    const html = (nodes) => '<ul>' + nodes.map((n) => '<li>' + (n.href
-      ? '<a href="#" data-id="' + n.id + '" class="' + (CFG.properties.choiceNav === false ? 'disabled' : '') + '">' + statusIcon(n.id) + '<span>' + esc(n.title) + '</span></a>'
-      : '<div class="grp">' + esc(n.title) + '</div>') + (n.children && n.children.length ? html(n.children) : '') + '</li>').join('') + '</ul>';
-    el.innerHTML = html(CFG.course.tree.children);
-    el.querySelectorAll('a').forEach((a) => a.onclick = (e) => { e.preventDefault(); if (CFG.properties.choiceNav === false) return; const s = scos.find((x) => x.id === a.dataset.id); if (s && s !== current) switchTo(s); });
-    if (current) el.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.id === current.id));
+  function renderList() {
+    const el = $('#lessonList'); let html = ''; let lastMod;
+    lessons.forEach((l, i) => {
+      if (CFG.course.useModules && l.moduleId !== lastMod) { lastMod = l.moduleId; html += '<p class="px-2.5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">' + esc(l.moduleTitle || 'Sem módulo') + '</p>'; }
+      const s = statusOf(l.id);
+      html += '<button data-i="' + i + '" ' + (current && current.id === l.id ? 'aria-current="true"' : '') + ' ' + (P.choiceNav === false ? 'disabled' : '') + ' class="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">' +
+        '<span class="mt-0.5 w-4 shrink-0 text-center text-xs ' + s.cls + '" title="' + s.label + '">' + s.icon + '</span><span class="min-w-0 flex-1"><span class="block truncate">' + esc(l.title) + '</span><span class="block text-[11px] text-slate-400">' + LABEL[l.type] + (l.duration ? ' · ' + l.duration + ' min' : '') + (l.required ? '' : ' · opcional') + '</span></span></button>';
+    });
+    el.innerHTML = html || '<p class="px-3 py-6 text-center text-xs text-slate-400">Este curso ainda não tem aulas.</p>';
+    el.querySelectorAll('button[data-i]').forEach((b) => b.onclick = () => { const l = lessons[Number(b.dataset.i)]; if (l && l !== current) switchTo(l); });
+    $('#lessonCount').textContent = lessons.length + (lessons.length === 1 ? ' aula' : ' aulas');
   }
-  function updateTreeStatus() {
-    if (session && current) {
-      const c = session.cmi; CFG.rollup = CFG.rollup || { perSco: {} }; CFG.rollup.perSco = CFG.rollup.perSco || {};
-      const ls = c['cmi.core.lesson_status'], cs = c['cmi.completion_status'], ss = c['cmi.success_status'];
-      const prev = CFG.rollup.perSco[current.id] || {};
-      CFG.rollup.perSco[current.id] = {
-        completion: ls ? (['passed', 'failed', 'completed'].includes(ls) ? 'completed' : 'incomplete') : cs ? (cs === 'completed' ? 'completed' : 'incomplete') : prev.completion,
-        success: ls ? (ls === 'passed' || ls === 'failed' ? ls : 'unknown') : ss || prev.success, score: prev.score,
-      };
-    }
-    renderTree(); renderProgress();
+  function updateLocalStatus() {
+    if (!session || !current) return;
+    const c = session.cmi; const r = (CFG.rollup = CFG.rollup || { perLesson: {} }); r.perLesson = r.perLesson || {};
+    const prev = r.perLesson[current.id] || {};
+    const ls = c['cmi.core.lesson_status'], cs = c['cmi.completion_status'], ss = c['cmi.success_status'];
+    r.perLesson[current.id] = Object.assign({}, prev, { attempted: true,
+      completion: ls ? (['passed', 'failed', 'completed'].includes(ls) ? 'completed' : 'incomplete') : cs ? (cs === 'completed' ? 'completed' : 'incomplete') : prev.completion,
+      success: ls ? (ls === 'passed' || ls === 'failed' ? ls : 'unknown') : ss || prev.success });
+    renderList();
   }
-  function renderProgress() {
-    const per = CFG.rollup?.perSco || {};
-    const done = scos.filter((s) => per[s.id]?.completion === 'completed' || (s.scormType === 'asset' && runtime[s.id]?.attempted)).length;
-    const pct = scos.length ? Math.round((done / scos.length) * 100) : 0;
-    $('#progressBar').style.width = pct + '%';
-    $('#progressText').textContent = pct + '%';
+  function renderProgress() { const p = (CFG.rollup && CFG.rollup.progress) || 0; $('#progressBar').style.width = p + '%'; $('#progressText').textContent = p + '%'; }
+  function renderNav() {
+    const i = idx(); $('#prevBtn').disabled = i <= 0; $('#nextBtn').disabled = i >= lessons.length - 1;
+    const hide = P.showPrevNext === false || lessons.length < 2;
+    ['#prevBtn', '#nextBtn'].forEach((s) => $(s).classList.toggle('sm:inline-flex', !hide));
   }
-  function renderNavButtons() {
-    const i = idx();
-    $('#prevBtn').disabled = i <= 0; $('#nextBtn').disabled = i >= scos.length - 1;
-    $('#prevBtn').hidden = $('#nextBtn').hidden = CFG.properties.showPrevNext === false || scos.length < 2;
+  function renderEntry() {
+    const e = session && session.entry; const el = $('#entryInfo');
+    el.textContent = !e ? '—' : e === 'ab-initio' ? 'Início (ab-initio)' : e === 'resume' ? 'Retomada (resume)' : 'Continuação';
+    el.className = 'chip ' + (e === 'resume' ? 'bg-brand-50 text-brand-700 dark:bg-brand-600/20 dark:text-brand-100' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300');
+    $('#attemptInfo').textContent = '#' + (CFG.attempt || 1) + (CFG.dueAt ? ' · prazo ' + new Date(CFG.dueAt).toLocaleDateString('pt-BR') : '');
   }
-  function setStatus(t, bad) { const s = $('#status'); s.textContent = t; s.className = 'status' + (bad ? ' bad' : ''); if (t) setTimeout(() => (s.textContent = ''), 4000); }
-  function esc(s) { return String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+  function renderSuspend() {
+    const box = $('#suspendBox'); if (!isScorm(current)) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    const len = (session.cmi['cmi.suspend_data'] || '').length; const lim = SUSPEND_LIMIT(); const pct = Math.min(100, Math.round((len / lim) * 100));
+    $('#suspendText').textContent = len.toLocaleString('pt-BR') + ' / ' + lim.toLocaleString('pt-BR');
+    const bar = $('#suspendBar'); bar.style.width = pct + '%'; bar.className = 'h-full rounded-full ' + (pct > 85 ? 'bg-amber-500' : 'bg-brand-500');
+    $('#suspendWarn').classList.toggle('hidden', pct <= 85);
+  }
+  function renderConsole() {
+    $('#consoleLog').innerHTML = consoleLines.slice(-400).map((x) => '<span class="' + (x.kind === 'err' ? 'text-rose-400' : x.kind === 'set' ? 'text-emerald-300' : 'text-slate-300') + '">' + esc(x.line) + '</span>').join('\n');
+    const el = $('#consoleLog'); el.scrollTop = el.scrollHeight;
+  }
+  let toast;
+  function setStatus(t, bad) { const s = $('#status'); s.textContent = t; s.classList.toggle('bg-rose-600', !!bad); s.classList.toggle('bg-slate-900', !bad); s.style.opacity = t ? '1' : '0'; clearTimeout(toast); toast = setTimeout(() => (s.style.opacity = '0'), 3500); }
 
   $('#prevBtn').onclick = () => go(-1);
   $('#nextBtn').onclick = () => go(1);
   $('#exitBtn').onclick = exitPlayer;
-  $('#toggleTree').onclick = () => document.body.classList.toggle('no-tree');
+  $('#toggleSide').onclick = () => $('#side').classList.toggle('hidden');
+  $('#consoleBtn').onclick = () => { const c = $('#console'); c.classList.toggle('hidden'); c.classList.toggle('flex'); renderConsole(); };
+  $('#consoleClose').onclick = () => { $('#console').classList.add('hidden'); $('#console').classList.remove('flex'); };
+  $('#consoleDump').onclick = () => { if (!session) return; dbg('— Dados CMI da aula atual —'); Object.keys(session.cmi).sort().forEach((k) => dbg('  ' + k + ' = ' + String(session.cmi[k]).slice(0, 300))); };
+  window.addEventListener('keydown', (e) => { if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') $('#consoleBtn').click(); });
   window.addEventListener('beforeunload', () => { if (session && session.state === 'running') beacon(true); });
-  setInterval(() => { if (session && session.state === 'running' && session.dirty) persist(false); }, CFG.properties.autoCommitSeconds * 1000 || 60000);
+  setInterval(() => { if (session && session.state === 'running' && session.dirty) persist(false); }, (P.autoCommitSeconds || 60) * 1000);
 
-  if (CFG.properties.showTree === false || scos.length < 2) document.body.classList.add('no-tree');
-  if (CFG.properties.showNavBar === false) document.body.classList.add('no-nav');
-  $('#courseTitle').textContent = CFG.course.title;
-  if (CFG.mode === 'preview') $('#modeTag').textContent = 'PRÉ-VISUALIZAÇÃO';
-  else if (CFG.mode === 'sandbox') $('#modeTag').textContent = 'SANDBOX';
-  renderTree(); renderProgress();
-  // Retoma no último SCO acessado ou no primeiro não concluído
-  const resume = scos.find((s) => s.id === CFG.lastScoId) || scos.find((s) => CFG.rollup?.perSco?.[s.id]?.completion !== 'completed') || scos[0];
-  if (resume) launch(resume); else setStatus('Nenhum conteúdo lançável neste curso', true);
+  if (P.showTree === false || lessons.length < 2) $('#side').classList.add('hidden');
+  if (window.innerWidth < 1024) $('#side').classList.add('hidden');
+  if (CFG.mode !== 'normal') $('#consoleBtn').classList.remove('hidden');
+  renderList(); renderProgress();
+  const resume = lessons.find((l) => l.id === CFG.lastLessonId) || lessons.find((l) => !(CFG.rollup && CFG.rollup.perLesson && CFG.rollup.perLesson[l.id] && CFG.rollup.perLesson[l.id].completion === 'completed')) || lessons[0];
+  if (resume) launch(resume);
+  else showOverlay('<div class="card hc-surface p-6 text-center"><h2 class="text-lg font-bold">Nenhuma aula disponível</h2><p class="mt-1 text-sm text-slate-500">Este curso ainda não tem conteúdo publicado.</p></div>');
 })();

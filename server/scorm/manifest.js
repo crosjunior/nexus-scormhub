@@ -1,7 +1,7 @@
 // Parser de pacotes: SCORM 1.2, SCORM 2004 (2ª/3ª/4ª ed.), xAPI (tincan.xml) e cmi5 (cmi5.xml).
 const fs = require('fs');
 const path = require('path');
-const { XMLParser } = require('fast-xml-parser');
+const { XMLParser, XMLValidator } = require('fast-xml-parser');
 
 const parser = new XMLParser({
   ignoreAttributes: false, attributeNamePrefix: '@', removeNSPrefix: true,
@@ -41,8 +41,12 @@ function parseScormManifest(xml, warnings) {
   if (!org) throw new Error('Nenhuma <organization> encontrada no manifesto');
 
   const scos = [];
+  const brokenRefs = [];
+  const listedFiles = [];
+  for (const r of arr(m.resources?.resource)) for (const f of arr(r.file)) if (f['@href']) listedFiles.push(joinHref(manifestBase, resourcesBase, r['@base'], f['@href']));
   function walk(item, depth) {
     const res = item['@identifierref'] ? resources[item['@identifierref']] : null;
+    if (item['@identifierref'] && !res) brokenRefs.push(item['@identifierref']);
     const node = {
       id: item['@identifier'], title: text(item.title) || item['@identifier'], depth,
       visible: item['@isvisible'] !== 'false', children: [],
@@ -66,7 +70,7 @@ function parseScormManifest(xml, warnings) {
   const tree = { id: org['@identifier'], title: text(org.title), children: arr(org.item).map((i) => walk(i, 0)) };
   if (!scos.length) throw new Error('Nenhum SCO/asset lançável encontrado no manifesto');
   const title = tree.title || text(m.metadata?.lom?.general?.title) || 'Curso sem título';
-  return { standard, schemaversion, title, tree, scos: scos.map(({ children, ...s }) => s) };
+  return { standard, schemaversion, title, tree, scos: scos.map(({ children, ...s }) => s), brokenRefs, listedFiles };
 }
 
 function parseTincan(xml) {
@@ -111,27 +115,63 @@ function findRoot(dir) {
   return null;
 }
 
+function walkFiles(dir, base = dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walkFiles(p, base, out); else out.push(path.relative(base, p).replace(/\\/g, '/'));
+  }
+  return out;
+}
+
+// Interpreta e valida o pacote. validation = checklist exibida na importação.
 function parsePackage(dir) {
   const warnings = [];
+  const validation = [];
+  const check = (key, label, ok, detail = '', level = ok ? 'ok' : 'error') => validation.push({ key, label, ok, level, detail });
   const found = findRoot(dir);
-  if (!found) throw new Error('Pacote não reconhecido: imsmanifest.xml, cmi5.xml ou tincan.xml não encontrado');
+  if (!found) {
+    check('manifest', 'Manifesto localizado na raiz do ZIP', false, 'imsmanifest.xml, cmi5.xml ou tincan.xml não encontrado');
+    const e = new Error('Pacote não reconhecido: imsmanifest.xml, cmi5.xml ou tincan.xml não encontrado'); e.validation = validation; throw e;
+  }
+  const atRoot = found.root === dir;
+  check('manifest', 'Manifesto localizado na raiz do ZIP', true, atRoot ? found.file : `${found.file} dentro de uma pasta (aceito)`, atRoot ? 'ok' : 'warn');
   const xml = fs.readFileSync(path.join(found.root, found.file), 'utf8');
+  const valid = XMLValidator.validate(xml);
+  if (valid !== true) {
+    check('xml', 'XML bem formado', false, `${valid.err?.msg || 'erro de sintaxe'} (linha ${valid.err?.line || '?'})`);
+    const e = new Error('Manifesto com XML inválido: ' + (valid.err?.msg || '')); e.validation = validation; throw e;
+  }
+  check('xml', 'XML bem formado', true, found.file);
   let result;
   if (found.file === 'imsmanifest.xml') result = parseScormManifest(xml, warnings);
   else if (found.file === 'cmi5.xml') result = parseCmi5(xml);
   else result = parseTincan(xml);
   const prefix = path.relative(dir, found.root).replace(/\\/g, '/');
+  const broken = result.brokenRefs || [];
+  check('refs', 'Cadeia identifierref → resource íntegra', !broken.length, broken.length ? `Sem recurso: ${broken.join(', ')}` : `${result.scos.length} referência(s)`);
+  const missing = [];
   for (const s of result.scos) {
     if (s.href && !/^https?:/i.test(s.href)) {
       const file = s.href.split(/[?#]/)[0];
-      if (!fs.existsSync(path.join(found.root, decodeURIComponent(file)))) warnings.push(`Arquivo de lançamento não encontrado: ${file}`);
+      if (!fs.existsSync(path.join(found.root, decodeURIComponent(file)))) { missing.push(file); warnings.push(`Arquivo de lançamento não encontrado: ${file}`); }
       if (prefix) s.href = prefix + '/' + s.href;
     }
   }
+  const listedMissing = (result.listedFiles || []).filter((f) => !fs.existsSync(path.join(found.root, decodeURIComponent(f))));
+  if (listedMissing.length) warnings.push(`${listedMissing.length} arquivo(s) listado(s) no manifesto não existem no ZIP (ex.: ${listedMissing.slice(0, 3).join(', ')})`);
+  check('href', 'Caminhos href verificados (maiúsculas/minúsculas)', !missing.length, missing.length ? `Não encontrados: ${missing.join(', ')}` : listedMissing.length ? `${listedMissing.length} arquivo(s) listado(s) ausente(s)` : 'todos encontrados', missing.length ? 'error' : listedMissing.length ? 'warn' : 'ok');
+  const all = walkFiles(dir);
+  const flash = all.filter((f) => /\.(swf|fla)$/i.test(f));
+  check('flash', 'Sem dependências de Adobe Flash', !flash.length, flash.length ? `${flash.length} arquivo(s) .swf — não funcionam nos navegadores atuais` : '', flash.length ? 'warn' : 'ok');
+  check('map', 'Mapeamento de módulos e aulas', result.scos.length > 0, `${result.scos.length} aula(s) lançável(is) · ${all.length} arquivo(s)`);
   const fix = (n) => { if (n.href && prefix && !n.href.startsWith(prefix + '/') && !/^https?:/i.test(n.href)) n.href = prefix + '/' + n.href; (n.children || []).forEach(fix); };
   result.tree.children.forEach(fix);
   result.manifestFile = (prefix ? prefix + '/' : '') + found.file;
+  result.manifestHash = require('crypto').createHash('sha256').update(xml).digest('hex');
   result.warnings = warnings;
+  result.validation = validation;
+  result.fileCount = all.length;
+  delete result.listedFiles; delete result.brokenRefs;
   return result;
 }
 

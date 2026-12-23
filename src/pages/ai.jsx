@@ -1,0 +1,70 @@
+// Estúdio IA: gera o roteiro do treinamento, revisão/edição e publicação como curso (módulos e aulas SCORM).
+import React, { useEffect, useState } from 'react';
+import { api, download, useApp, navigate, Link, useLoad, Icon, Spinner, Card, PageHeader, Badge, Empty, Loading, Field, Select, Toggle, fmtDate } from '../lib';
+
+export function AIStudio({ jobId }) {
+  const jobs = useLoad(() => api('/api/ai/jobs')); const prov = useLoad(() => api('/api/ai/providers')); const { toast } = useApp();
+  const [f, set] = useState({ topic: '', client: '', audience: '', level: 'intermediário', modules: 4, sectionsPerModule: 3, quizPerModule: 3, finalQuestions: 5, language: 'Português (Brasil)', tone: 'profissional, direto e prático', objectives: '', sourceText: '', provider: '', model: '' });
+  const [busy, setBusy] = useState(false);
+  if (jobId) return <OutlineEditor id={jobId} onBack={() => { navigate('/app/ai'); jobs.reload(); }} />;
+  const gen = async (e) => { e.preventDefault(); setBusy(true); try { const r = await api('/api/ai/generate', { method: 'POST', body: f }); toast(r.engine === 'demo' ? 'Roteiro de demonstração gerado — configure um motor em Integrações' : `Roteiro gerado com ${r.model || r.engine}`); navigate('/app/ai/' + r.id); } catch (x) { toast(x.message, true); } setBusy(false); };
+  const loadFile = async (file) => { const t = await file.text(); set({ ...f, sourceText: t.slice(0, 60000) }); toast(`Material carregado (${t.length.toLocaleString('pt-BR')} caracteres)`); };
+  const v = (k) => ({ value: f[k], onChange: (e) => set({ ...f, [k]: e.target.value }) });
+  const active = prov.data?.providers.find((p) => p.id === prov.data?.active);
+  return <>
+    <PageHeader eyebrow="Cursos & Conteúdo" title="Estúdio IA" subtitle="Descreva o treinamento pedido pelo cliente. A IA gera o roteiro (módulos, conteúdo, exemplos e avaliações); você revisa e publica como curso com módulos e aulas SCORM." />
+    <div className="grid gap-6 xl:grid-cols-12">
+      <form onSubmit={gen} className="card hc-surface space-y-4 p-6 xl:col-span-8">
+        <Field label="Tema do treinamento *"><input className="input" required {...v('topic')} placeholder="Ex.: Liderança ágil para gestores de tecnologia" /></Field>
+        <div className="grid gap-4 sm:grid-cols-2"><Field label="Cliente / empresa"><input className="input" {...v('client')} /></Field><Field label="Público-alvo"><input className="input" {...v('audience')} placeholder="Ex.: líderes de primeira linha" /></Field>
+          <Field label="Nível"><Select value={f.level} onChange={(x) => set({ ...f, level: x })} options={['introdutório', 'intermediário', 'avançado', 'executivo']} /></Field><Field label="Idioma"><input className="input" {...v('language')} /></Field></div>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4"><Field label="Módulos"><input className="input" type="number" min="1" max="12" {...v('modules')} /></Field><Field label="Seções/módulo"><input className="input" type="number" min="1" max="8" {...v('sectionsPerModule')} /></Field><Field label="Questões/módulo"><input className="input" type="number" min="0" max="10" {...v('quizPerModule')} /></Field><Field label="Avaliação final"><input className="input" type="number" min="0" max="30" {...v('finalQuestions')} /></Field></div>
+        <div className="grid gap-4 sm:grid-cols-2"><Field label="Motor de IA"><Select value={f.provider} onChange={(x) => set({ ...f, provider: x, model: '' })} placeholder={`Padrão (${active?.label || 'demonstração'})`} options={(prov.data?.providers || []).filter((p) => p.configured).map((p) => [p.id, p.label])} /></Field>
+          <Field label="Modelo (opcional)"><input className="input" {...v('model')} placeholder={(prov.data?.providers.find((p) => p.id === (f.provider || prov.data?.active)) || {}).model || 'modelo padrão'} /></Field></div>
+        <Field label="Tom de voz"><input className="input" {...v('tone')} /></Field>
+        <Field label="Objetivos pedidos pelo cliente"><textarea className="input" {...v('objectives')} placeholder="O que os participantes devem ser capazes de fazer ao final?" /></Field>
+        <Field label="Material de referência (opcional)" hint="Ementa, apostila, política interna, transcrição… (.txt, .md, .csv, .html)"><textarea className="input min-h-[120px]" {...v('sourceText')} /><input type="file" className="mt-2 text-xs" accept=".txt,.md,.csv,.html,.json" onChange={(e) => e.target.files[0] && loadFile(e.target.files[0])} /></Field>
+        <button className="btn-primary px-5 py-2.5" disabled={busy}>{busy ? <><Spinner />Gerando roteiro… (até 2 min)</> : <><Icon n="spark" />Gerar roteiro com IA</>}</button>
+      </form>
+      <Card className="overflow-hidden xl:col-span-4"><h2 className="px-5 py-4 text-base font-semibold">Rascunhos</h2>{jobs.data?.length ? <ul className="divide-y divide-slate-200 dark:divide-slate-800">{jobs.data.map((j) => <li key={j.id}><Link to={'/app/ai/' + j.id} className="flex items-center gap-3 px-5 py-3 text-sm hover:bg-slate-50 dark:hover:bg-slate-800/40"><span className="min-w-0 flex-1"><span className="block truncate font-semibold">{j.prompt.topic}</span><span className="block text-xs text-slate-500">{j.prompt.client || '—'} · {fmtDate(j.created_at, false)}</span></span><Badge v={j.status === 'published' ? 'published' : 'draft'} label={j.status === 'published' ? 'publicado' : j.status === 'error' ? 'erro' : 'rascunho'} /></Link></li>)}</ul> : <Empty title="Nenhum rascunho ainda" icon="spark" />}</Card>
+    </div></>;
+}
+
+function OutlineEditor({ id, onBack }) {
+  const s = useLoad(() => api('/api/ai/jobs/' + id), [id]); const { toast, user } = useApp();
+  const [o, setO] = useState(null); const [pub, setPub] = useState({ standard: 'scorm12', mastery: 70, primary: user.brand.color, accent: '#10b981', useModules: true }); const [busy, setBusy] = useState('');
+  useEffect(() => { if (s.data) setO(s.data.outline); }, [s.data]);
+  if (!o) return <Loading s={s} />;
+  const up = (fn) => { const n = JSON.parse(JSON.stringify(o)); fn(n); setO(n); };
+  const save = async () => { await api('/api/ai/jobs/' + id, { method: 'PUT', body: { outline: o } }); toast('Rascunho salvo'); };
+  const refine = async (mi, si) => { const ins = prompt('Como a IA deve reescrever esta seção? (ex.: "mais exemplos do varejo")'); if (!ins) return; setBusy(`r${mi}-${si}`);
+    try { const n = await api('/api/ai/refine', { method: 'POST', body: { section: o.modules[mi].sections[si], instruction: ins, context: o.title, provider: s.data.prompt?.provider || undefined, model: s.data.prompt?.model || undefined } }); up((x) => { x.modules[mi].sections[si] = { ...x.modules[mi].sections[si], ...n }; }); } catch (e) { toast(e.message, true); } setBusy(''); };
+  const publish = async () => { setBusy('pub'); try { await api('/api/ai/jobs/' + id, { method: 'PUT', body: { outline: o } }); const r = await api(`/api/ai/jobs/${id}/publish`, { method: 'POST', body: pub }); toast(s.data.course_id ? 'Nova versão publicada' : 'Curso criado'); navigate('/app/courses/' + r.courseId); } catch (e) { toast(e.message, true); } setBusy(''); };
+  const dl = async () => { await api('/api/ai/jobs/' + id, { method: 'PUT', body: { outline: o } }); download(`/api/ai/jobs/${id}/download`, pub, 'curso.zip'); };
+  const Q = ({ list, path }) => <div className="mt-3 space-y-2">{list.map((q, qi) => <div key={qi} className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+    <input className="input font-semibold" value={q.question} onChange={(e) => up((x) => { path(x)[qi].question = e.target.value; })} />
+    {q.options.map((op, oi) => <div key={oi} className="mt-1.5 flex items-center gap-2"><input type="radio" checked={q.correct === oi} onChange={() => up((x) => { path(x)[qi].correct = oi; })} title="Resposta correta" /><input className="input py-1.5" value={op} onChange={(e) => up((x) => { path(x)[qi].options[oi] = e.target.value; })} /></div>)}
+    <div className="mt-1.5 flex gap-2"><input className="input py-1.5 text-xs" value={q.explanation || ''} placeholder="Explicação (feedback)" onChange={(e) => up((x) => { path(x)[qi].explanation = e.target.value; })} /><button className="btn-ghost text-rose-600" onClick={() => up((x) => { path(x).splice(qi, 1); })}><Icon n="trash" /></button></div></div>)}
+    <button className="btn-secondary" onClick={() => up((x) => { path(x).push({ question: 'Nova questão', options: ['A', 'B', 'C', 'D'], correct: 0, explanation: '' }); })}><Icon n="plus" />Questão</button></div>;
+  return <>
+    <PageHeader eyebrow="Estúdio IA" title="Revisar roteiro" actions={<><button className="btn-ghost" onClick={onBack}>Voltar</button><button className="btn-secondary" onClick={save}>Salvar rascunho</button><button className="btn-secondary" onClick={dl}><Icon n="dl" />Baixar SCORM</button><button className="btn-primary" onClick={publish} disabled={busy === 'pub'}>{busy === 'pub' ? <Spinner /> : s.data.course_id ? 'Publicar nova versão' : 'Publicar como curso'}</button></>} />
+    <div className="grid gap-6 xl:grid-cols-12"><div className="space-y-4 xl:col-span-8">
+      <Card className="space-y-4 p-6"><Field label="Título"><input className="input" value={o.title} onChange={(e) => up((x) => { x.title = e.target.value; })} /></Field><Field label="Descrição"><textarea className="input" value={o.description} onChange={(e) => up((x) => { x.description = e.target.value; })} /></Field><Field label="Objetivos (um por linha)"><textarea className="input" value={(o.objectives || []).join('\n')} onChange={(e) => up((x) => { x.objectives = e.target.value.split('\n'); })} /></Field></Card>
+      {o.modules.map((m, mi) => <Card key={mi} className="overflow-hidden"><div className="flex items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3 dark:border-slate-800 dark:bg-slate-800/40"><span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-600 text-xs font-bold text-white">{mi + 1}</span><input className="input flex-1 font-semibold" value={m.title} onChange={(e) => up((x) => { x.modules[mi].title = e.target.value; })} />
+        <button className="btn-ghost px-1.5" disabled={mi === 0} onClick={() => up((x) => { [x.modules[mi - 1], x.modules[mi]] = [x.modules[mi], x.modules[mi - 1]]; })}><Icon n="up" /></button><button className="btn-ghost px-1.5 text-rose-600" onClick={() => up((x) => { x.modules.splice(mi, 1); })}><Icon n="trash" /></button></div>
+        <div className="space-y-4 p-5"><Field label="Resumo"><textarea className="input" value={m.summary} onChange={(e) => up((x) => { x.modules[mi].summary = e.target.value; })} /></Field>
+          {m.sections.map((sec, si) => <div key={si} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"><div className="flex gap-2"><input className="input font-semibold" value={sec.heading} onChange={(e) => up((x) => { x.modules[mi].sections[si].heading = e.target.value; })} /><button className="btn-secondary whitespace-nowrap" onClick={() => refine(mi, si)} disabled={!!busy}>{busy === `r${mi}-${si}` ? <Spinner /> : <><Icon n="spark" />Reescrever</>}</button><button className="btn-ghost px-1.5 text-rose-600" onClick={() => up((x) => { x.modules[mi].sections.splice(si, 1); })}><Icon n="trash" /></button></div>
+            <textarea className="input mt-2 min-h-[110px]" value={sec.body} onChange={(e) => up((x) => { x.modules[mi].sections[si].body = e.target.value; })} />
+            <div className="mt-2 grid gap-2 sm:grid-cols-2"><Field label="Pontos-chave (um por linha)"><textarea className="input" value={(sec.keyPoints || []).join('\n')} onChange={(e) => up((x) => { x.modules[mi].sections[si].keyPoints = e.target.value.split('\n'); })} /></Field><Field label="Exemplo prático"><textarea className="input" value={sec.example || ''} onChange={(e) => up((x) => { x.modules[mi].sections[si].example = e.target.value; })} /></Field></div></div>)}
+          <button className="btn-secondary" onClick={() => up((x) => { x.modules[mi].sections.push({ heading: 'Nova seção', body: '', keyPoints: [], example: '' }); })}><Icon n="plus" />Seção</button>
+          <div><p className="eyebrow">Verificação de aprendizagem</p><Q list={m.quiz || []} path={(x) => (x.modules[mi].quiz = x.modules[mi].quiz || [])} /></div></div></Card>)}
+      <button className="btn-secondary w-full border-dashed py-3" onClick={() => up((x) => { x.modules.push({ title: 'Novo módulo', summary: '', sections: [{ heading: 'Introdução', body: '', keyPoints: [] }], quiz: [] }); })}><Icon n="plus" />Módulo</button>
+      <Card className="p-5"><p className="eyebrow">Avaliação final</p><Q list={o.finalAssessment || []} path={(x) => (x.finalAssessment = x.finalAssessment || [])} /></Card></div>
+      <aside className="xl:col-span-4"><Card className="sticky top-24 space-y-4 p-5"><h2 className="text-base font-semibold">Publicação</h2>
+        <Field label="Padrão do pacote"><Select value={pub.standard} onChange={(x) => setPub({ ...pub, standard: x })} options={[['scorm12', 'SCORM 1.2 (máxima compatibilidade)'], ['scorm2004', 'SCORM 2004 4ª edição']]} /></Field>
+        <Field label="Nota mínima (%)"><input className="input" type="number" value={pub.mastery} onChange={(e) => setPub({ ...pub, mastery: Number(e.target.value) })} /></Field>
+        <div className="grid grid-cols-2 gap-3"><Field label="Cor principal"><input type="color" className="h-10 w-full rounded-lg" value={pub.primary} onChange={(e) => setPub({ ...pub, primary: e.target.value })} /></Field><Field label="Destaque"><input type="color" className="h-10 w-full rounded-lg" value={pub.accent} onChange={(e) => setPub({ ...pub, accent: e.target.value })} /></Field></div>
+        {!s.data.course_id && <Toggle checked={pub.useModules} onChange={(x) => setPub({ ...pub, useModules: x })} label="Organizar em módulos" hint="Cada módulo do roteiro vira um módulo do curso." />}
+        {s.data.course_id && <Link className="btn-secondary w-full" to={'/app/courses/' + s.data.course_id}>Ver curso publicado</Link>}</Card></aside></div>
+  </>;
+}
